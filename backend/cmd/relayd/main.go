@@ -105,6 +105,16 @@ func run(cfg config.Config, log *slog.Logger) error {
 		log.Info("resolver warmed", "nodes", len(nodes))
 	}
 
+	// Once: direct-routed SNR moved to the relay that really sent it, where the
+	// archived receptions tell (store.RepairDirect). Before the warm-up reads it.
+	if pg, ok := st.(*store.Postgres); ok {
+		if moved, kept, err := pg.RepairDirect(ctx, resolver); err != nil {
+			log.Warn("direct-route repair failed; will retry at next start", "err", err)
+		} else if moved+kept > 0 {
+			log.Info("direct-route SNR repaired", "moved", moved, "left", kept)
+		}
+	}
+
 	pipeline := ingest.NewPipeline(resolver, aggregator, store.Sink{S: st}, events,
 		ingest.PipelineOptions{
 			FlushInterval: cfg.FlushInterval.D(),

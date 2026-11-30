@@ -665,3 +665,57 @@ func TestNoteClockTimesEachAdvertOnce(t *testing.T) {
 		t.Error("an unknown node was timed")
 	}
 }
+
+// buildDirect assembles a DIRECT frame whose path is the route still ahead.
+func buildDirect(keys []string, width int, payloadType uint8, body []byte) []byte {
+	raw := []byte{hdr(meshcore.RouteDirect, payloadType), plen(len(keys), width)}
+	for _, k := range keys {
+		raw = append(raw, hashOf(k, width)...)
+	}
+	return append(raw, body...)
+}
+
+// A direct packet's path is the route ahead: the last hash is not the
+// transmitter. The copy before (one hop longer) names it.
+func TestDirectSNRGoesToTheRelayThatSentIt(t *testing.T) {
+	b, c, d, o, o2 := pk(0x02), pk(0x03), pk(0x04), pk(0x09), pk(0x0A)
+	r := seedResolver(t, b, c, d, o, o2)
+	ag := NewAggregator(10, 64, time.Hour)
+	p := NewPipeline(r, ag, nopSink{}, nil, PipelineOptions{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	body := []byte{0xAB, 0xCD, 1, 2, 3, 4, 5, 6}
+	heard := func(route []string, observer string, snr *float64) {
+		p.handle(source.Observation{Raw: buildDirect(route, 1, meshcore.PayloadTxtMsg, body),
+			ReceivedAt: time.Now(), ObserverKey: observer, SNR: snr})
+	}
+
+	// O hears B's copy (route C D left): nobody heard the copy before, the
+	// transmitter is unknown and no SNR is pinned anywhere.
+	heard([]string{c, d}, o, f64(10))
+	// O hears C's copy (route D left): the copy before names C.
+	heard([]string{d}, o, f64(5))
+	if v, ok := ag.Get(lid(c, o)); !ok || v.SNR == nil || v.SNR.Median != 5 {
+		t.Fatalf("C-O = %+v, want the 5 dB C sent", v)
+	}
+	for _, wrong := range []string{d, b} {
+		if v, ok := ag.Get(lid(wrong, o)); ok && v.SNR != nil {
+			t.Errorf("%s-O got SNR %v: the old last-hash rule", wrong[:2], v.SNR.Median)
+		}
+	}
+
+	// Another packet, reordered: O2 hears D's copy (nothing left) before any
+	// observer reports C's copy; that one, even with no SNR, resolves it.
+	body = []byte{0xEF, 9, 8, 7, 6, 5, 4, 3}
+	heard([]string{}, o2, f64(-3))
+	if _, ok := ag.Get(lid(d, o2)); ok {
+		t.Fatal("resolved before the copy naming the transmitter")
+	}
+	heard([]string{d}, pk(0x0B), nil)
+	if v, ok := ag.Get(lid(d, o2)); !ok || v.SNR == nil || v.SNR.Median != -3 {
+		t.Fatalf("D-O2 = %+v, want the late -3 dB", v)
+	}
+}
+
+func lid(x, y string) LinkID {
+	id, _ := NewLinkID(x, y)
+	return id
+}

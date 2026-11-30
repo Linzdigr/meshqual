@@ -25,6 +25,10 @@ type Decoded struct {
 	Clock   *ClockReading
 	Trace   *meshcore.Trace
 	Samples []Sample
+	// Direct is set for a direct-routed reception carrying a signal value:
+	// its transmitter is not in the packet (see DirectTracker), so the
+	// measured sample waits for the pipeline to find it.
+	Direct *DirectRx
 
 	// Attribution counters, so the API can state how much of the traffic could
 	// not be pinned to a pair of known nodes instead of quietly dropping it.
@@ -173,6 +177,22 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 
 	// The measured link: whoever transmitted last -> the observer.
 	if observer == "" || obs.SNR == nil {
+		return d, nil
+	}
+	// A direct packet's path is the route still ahead: each relay strips
+	// itself off before sending it on (Mesh::removeSelfFromPath). The last
+	// hash is the relay before the destination, not the transmitter, which
+	// only an earlier copy of the packet names (DirectTracker). A zero-hop
+	// advert is direct too, but sent by its originator, named in the payload.
+	if isDirect(pkt) && d.Advert == nil {
+		s := base
+		s.Kind = KindMeasured
+		s.SNR, s.RSSI = obs.SNR, obs.RSSI
+		// The transmitter stripped itself off: one hop more than the path
+		// shows, and never the originator (relaysOf).
+		s.HopIndex, s.HopCount = len(hops)+1, len(hops)+1
+		s.AKey = observer // the transmitter end is filled in by DirectTracker
+		d.Direct = &DirectRx{PacketHash: d.PacketHash, Path: pkt.Path, HashSize: pkt.HashSize(), Sample: s}
 		return d, nil
 	}
 	var lastKey string

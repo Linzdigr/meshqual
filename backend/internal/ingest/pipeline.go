@@ -140,6 +140,7 @@ type Pipeline struct {
 
 	traces *TraceDedup
 	obs    *ObsDedup
+	direct *DirectTracker
 }
 
 // NewPipeline builds a pipeline.
@@ -161,6 +162,7 @@ func NewPipeline(r *Resolver, a *Aggregator, sink Sink, h *hub.Hub, opt Pipeline
 		nodeBuf: make(map[string]NodeUpsert),
 		traces:  NewTraceDedup(15 * time.Minute),
 		obs:     NewObsDedup(time.Minute),
+		direct:  NewDirectTracker(2 * time.Minute),
 	}
 }
 
@@ -268,6 +270,26 @@ func (p *Pipeline) handle(obs source.Observation) {
 			}
 		}
 		d.Samples = kept
+	}
+	// A direct copy: its measured sample, and those of copies heard before
+	// it, once the copy before names the transmitter (DirectTracker).
+	if isDirect(d.Packet) && !d.Packet.IsTrace() && d.Advert == nil {
+		var ready []DirectRx
+		var hops [][]byte
+		if d.Direct != nil {
+			ready, hops = p.direct.Observe(*d.Direct, time.Now())
+		} else {
+			ready, hops = p.direct.Stage(d.PacketHash, d.Packet.Path, d.Packet.HashSize(), time.Now())
+		}
+		for i, rx := range ready {
+			if s, ok := DirectSample(p.Resolver, rx, hops[i]); ok {
+				// The transmitter relayed it; the other end is the observer.
+				for _, k := range relaysOf(s) {
+					p.Resolver.MarkRelay(k, s.At)
+				}
+				d.Samples = append(d.Samples, s)
+			}
+		}
 	}
 	p.Aggregator.Add(d)
 

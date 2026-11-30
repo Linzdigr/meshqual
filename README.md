@@ -130,6 +130,22 @@ in three kinds:
 A hop whose hash matches several known nodes creates no link. A link is only
 drawn when both ends have advertised a position.
 
+Who sent the copy an observer heard depends on the routing. A flood packet's
+path lists the relays so far, so the last hash is the transmitter. A direct
+packet's path is the route still ahead: each relay strips its own hash before
+sending it on, so the last hash is the relay before the destination, not the
+transmitter. The transmitter is the first hop of the copy before: the same
+packet (same packet hash), one hop longer, with the heard path as its tail.
+relayd keeps the copies of each direct packet for two minutes and pins the SNR
+on transmitter → observer only when some observer heard that earlier copy;
+otherwise the value is dropped rather than put on the wrong link. The adjacent
+hops of the remaining route still make topology links.
+
+Earlier versions put a direct copy's SNR on the last hash. At the first start
+with this fix, relayd moves the stored samples it can to the right pair, from
+the archived receptions (`observations`, from v1.2.0 on), and leaves the others
+as they were (`maintenance` table, `direct-route-snr-v1`).
+
 SNR is kept per direction of transmission (A → B is what B measured hearing A).
 A link's colour is the weaker direction's median; directions are never pooled,
 so a strong one cannot hide a failing one. With a single observer the measured
