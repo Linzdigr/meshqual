@@ -41,6 +41,7 @@ const (
 	squatEstablished = 14 * 24 * time.Hour
 	squatNew         = 7 * 24 * time.Hour
 	squatNearKm      = 30
+	collisionKm      = 15 // one-byte twins this close share a zone
 )
 
 var payloadLabel = map[uint8]string{
@@ -434,7 +435,7 @@ func (e *Engine) jamming(ctx context.Context, now time.Time) ([]Alert, error) {
 	return out, nil
 }
 
-// C1, C3, D1: from the node table.
+// C1, C3, D1, D2: from the node table.
 func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) {
 	nodes, err := e.src.LoadNodes(ctx)
 	if err != nil {
@@ -528,6 +529,53 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 			Summary: fmt.Sprintf("%d nouveaux nœuds en 1 h", len(ns)),
 			Facts:   []Fact{{"Nouveaux (1 h)", fmt.Sprint(len(ns))}},
 		})
+	}
+
+	// D2: active repeaters in one zone answering to the same one-byte path
+	// hash: a hop through either cannot be told apart. A collision, not an
+	// attack, but it blinds the map and confuses direct routes there.
+	var relays []store.NodeRow
+	for _, n := range nodes {
+		if (n.NodeType == meshcore.AdvTypeRepeater || n.NodeType == meshcore.AdvTypeRoom) &&
+			now.Sub(n.LastSeen) <= nameOverlap && n.Latitude != nil && len(n.Key) >= 2 {
+			relays = append(relays, n)
+		}
+	}
+	byByte := map[string][]store.NodeRow{}
+	for _, n := range relays {
+		b := strings.ToUpper(n.Key[:2])
+		byByte[b] = append(byByte[b], n)
+	}
+	for b, ns := range byByte {
+		for i := 0; i < len(ns); i++ {
+			for j := i + 1; j < len(ns); j++ {
+				x, y := ns[i], ns[j]
+				// Two-byte hashes on both sides tell them apart.
+				if x.PathHashSize >= 2 && y.PathHashSize >= 2 {
+					continue
+				}
+				d := distKm(*x.Latitude, *x.Longitude, *y.Latitude, *y.Longitude)
+				if d > collisionKm {
+					continue
+				}
+				if y.Key < x.Key {
+					x, y = y, x
+				}
+				var z zone
+				z.add(x.Latitude, x.Longitude)
+				z.add(y.Latitude, y.Longitude)
+				out = append(out, Alert{
+					ID: "D2:" + x.Key + ":" + y.Key, Rule: "D2", Severity: 1, Zone: z.box(),
+					Nodes:   []NodeRef{{Key: x.Key, Name: x.Name, Role: "relais"}, {Key: y.Key, Name: y.Name, Role: "relais"}},
+					Summary: fmt.Sprintf("hash %s · %.1f km", b, d),
+					Facts: []Fact{
+						{"Hash", b},
+						{"Distance", fmt.Sprintf("%.1f km", d)},
+						{"Relais", firstNonEmpty(x.Name, short(x.Key)) + " · " + firstNonEmpty(y.Name, short(y.Key))},
+					},
+				})
+			}
+		}
 	}
 
 	// D1: a new node whose key starts like an established repeater's path

@@ -284,6 +284,7 @@ tracker). An alert is an anomaly, not proof: a broken node trips most rules.
 | C2 Clé clonée | one key advertised from places 250+ km/h apart (a reticle on each) |
 | C3 Afflux de nœuds | 10+ new nodes within ~25 km in an hour |
 | D1 Hash squatté | a new signed key on an established repeater's path hash of 2+ bytes, within 30 km (1-byte hashes collide routinely: ignored) |
+| D2 Collision de hash | active relays within 15 km on the same 1-byte path hash (not an attack: hops through them cannot be told apart) |
 | D4 Redémarrages répétés | a node's clock set back 3+ times in a day |
 | E1 Mot de passe forcé | 10+ anonymous login requests to one destination in 10 min |
 | E2 Cartographie active | 40+ traces or discovery requests from one entry point in 10 min |

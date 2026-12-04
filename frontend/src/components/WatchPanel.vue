@@ -243,7 +243,7 @@ h2 {
 
 .calm {
   margin: 4px 0;
-  color: var(--watch);
+  color: var(--text-secondary);
 }
 
 .title {

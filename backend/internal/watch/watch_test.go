@@ -269,3 +269,24 @@ func TestDefaultNamesAreNoUsurpation(t *testing.T) {
 		}
 	}
 }
+
+// D2: active relays within 15 km on the same one-byte hash; two-byte hashes
+// on both sides, or far apart, are fine.
+func TestOneByteCollisionInOneZone(t *testing.T) {
+	relay := func(k string, size uint8, lat float64) store.NodeRow {
+		return store.NodeRow{Key: k, Name: k[:4], NodeType: meshcore.AdvTypeRepeater, PathHashSize: size,
+			FirstSeen: now.Add(-60 * 24 * time.Hour), LastSeen: now, Latitude: pos(lat), Longitude: pos(-3.83)}
+	}
+	a := relay("A4"+strings.Repeat("01", 31), 1, 48.58)
+	b := relay("A4"+strings.Repeat("02", 31), 1, 48.62) // 4 km
+	c := relay("A4"+strings.Repeat("03", 31), 1, 47.0)  // far
+	d := relay("B7"+strings.Repeat("01", 31), 2, 48.58)
+	e2 := relay("B7"+strings.Repeat("02", 31), 2, 48.59) // both two-byte
+	f := &fake{nodes: []store.NodeRow{a, b, c, d, e2}}
+	e, _, _ := setup(f)
+	e.Evaluate(context.Background())
+	alerts, _, _ := e.Snapshot()
+	if len(alerts) != 1 || alerts[0].Rule != "D2" || alerts[0].Severity != 1 {
+		t.Fatalf("alerts %+v, want the A4 pair only", alerts)
+	}
+}

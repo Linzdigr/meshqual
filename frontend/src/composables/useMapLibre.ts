@@ -103,8 +103,8 @@ const EMPTY_FC = { type: 'FeatureCollection', features: [] } as const
 const LAYER_ALTITUDE = 'altitude'
 const ALTITUDE_SOURCE = 'terrain-dem'
 /** Strong enough to read the ramp, light enough for the basemap to show through. */
-/** ATTACK_MONITOR reticles: green, bright on dark, deeper on light. */
-const watchColor = (dark: boolean) => (dark ? '#4ade80' : '#15803d')
+/** ATTACK_MONITOR reticles: bright red. */
+const watchColor = (dark: boolean) => (dark ? '#ff3b3b' : '#e60000')
 
 /** A packet's way: cyan, apart from the SNR ramp and the blue trace path. */
 const packetColor = (dark: boolean) => (dark ? '#3bc9db' : '#0c8599')
@@ -901,7 +901,7 @@ function dataLayers(dark: boolean, thresholds: readonly number[], palette: SnrPa
         'text-halo-width': 2,
       },
     },
-    // ATTACK_MONITOR: a green scope reticle on each alert zone, on top of all.
+    // ATTACK_MONITOR: a red scope reticle on each alert zone, on top of all.
     {
       id: LAYER_WATCH_AREA,
       type: 'fill' as const,
