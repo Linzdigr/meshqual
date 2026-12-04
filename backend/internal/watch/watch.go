@@ -60,12 +60,15 @@ type Fact struct {
 
 // Alert is one suspected attack.
 type Alert struct {
-	ID        string    `json:"id"`
-	Rule      string    `json:"rule"`
-	Title     string    `json:"title"`
-	Severity  Severity  `json:"severity"`
-	Summary   string    `json:"summary"`
-	Zone      Zone      `json:"zone"`
+	ID       string   `json:"id"`
+	Rule     string   `json:"rule"`
+	Title    string   `json:"title"`
+	Severity Severity `json:"severity"`
+	Summary  string   `json:"summary"`
+	Zone     Zone     `json:"zone"`
+	// Zones: more places of the same alert, each its own reticle (a cloned
+	// key's other position).
+	Zones     []Zone    `json:"zones,omitempty"`
 	Nodes     []NodeRef `json:"nodes"`
 	Packets   []string  `json:"packets,omitempty"`
 	Facts     []Fact    `json:"facts"`
@@ -90,7 +93,7 @@ var Rules = []Rule{
 	{"B4", "Sauts excessifs", "Floods de 30 sauts ou plus."},
 	{"B5", "Brouillage possible", "Observateurs actifs, radios sourdes."},
 	{"C1", "Nom usurpé", "Même nom, clés différentes."},
-	{"C2", "Clé clonée", "Même clé, positions incompatibles."},
+	{"C2", "Clé clonée", "Même clé, position en va-et-vient."},
 	{"C3", "Afflux de nœuds", "Nouveaux nœuds en nombre, même zone."},
 	{"D1", "Hash squatté", "Nouveau nœud au préfixe d'un répéteur établi."},
 	{"D2", "Collision de hash", "Relais voisins en hash 1 octet, même octet."},
@@ -184,7 +187,11 @@ func (e *Engine) Evaluate(ctx context.Context) {
 	defer e.mu.Unlock()
 	dropped := 0
 	for _, a := range raised {
-		if a.Zone.spanKm() > maxZoneKm {
+		tooWide := a.Zone.spanKm() > maxZoneKm
+		for _, z := range a.Zones {
+			tooWide = tooWide || z.spanKm() > maxZoneKm
+		}
+		if tooWide {
 			dropped++
 			continue
 		}

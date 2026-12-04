@@ -286,6 +286,13 @@ export interface PacketTrace {
   receptions: PacketReception[]
 }
 
+export interface AlertZone {
+  minLat: number
+  minLon: number
+  maxLat: number
+  maxLon: number
+}
+
 /** A suspected attack (GET /api/alerts, backend internal/watch). */
 export interface Alert {
   id: string
@@ -294,7 +301,9 @@ export interface Alert {
   /** 1 low, 2 medium, 3 high. */
   severity: 1 | 2 | 3
   summary: string
-  zone: { minLat: number; minLon: number; maxLat: number; maxLon: number }
+  zone: AlertZone
+  /** More places of the same alert, each its own reticle (a cloned key's other position). */
+  zones?: AlertZone[]
   nodes: { key: string; name?: string; role: string }[]
   packets?: string[]
   facts: { label: string; value: string }[]

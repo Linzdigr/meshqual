@@ -1,4 +1,4 @@
-import type { Alert } from '@/api/types'
+import type { Alert, AlertZone } from '@/api/types'
 
 /**
  * A scope reticle framing each alert's zone, in map coordinates so it scales
@@ -16,7 +16,12 @@ export function reticleGeoJSON(alerts: Alert[], selected: string | null, hovered
       geometry: { type: 'LineString', coordinates: coords },
     })
   for (const a of alerts) {
-    const { minLat: s, maxLat: n, minLon: w, maxLon: e } = a.zone
+    for (const zone of alertZones(a)) frame(a, zone)
+  }
+  return { type: 'FeatureCollection' as const, features }
+
+  function frame(a: Alert, zone: AlertZone) {
+    const { minLat: s, maxLat: n, minLon: w, maxLon: e } = zone
     const cx = (w + e) / 2
     const cy = (s + n) / 2
     const dx = e - w
@@ -122,8 +127,10 @@ export function reticleGeoJSON(alerts: Alert[], selected: string | null, hovered
       geometry: { type: 'Point', coordinates: [cx, cy] },
     })
   }
-  return { type: 'FeatureCollection' as const, features }
 }
+
+/** Every place of an alert: its zone and the others. */
+export const alertZones = (a: Alert): AlertZone[] => [a.zone, ...(a.zones ?? [])]
 
 export const SEVERITY_LABEL: Record<number, string> = {
   1: 'faible',

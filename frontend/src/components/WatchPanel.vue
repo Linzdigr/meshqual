@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Alert } from '@/api/types'
-import { SEVERITY_LABEL } from '@/map/reticle'
+import { alertZones, SEVERITY_LABEL } from '@/map/reticle'
 import { useWatchStore } from '@/stores/watch'
 import { useMeshStore } from '@/stores/mesh'
 import { formatDuration, secondsSince } from '@/utils/duration'
@@ -20,7 +20,10 @@ const mesh = useMeshStore()
 const split = computed(() => {
   const b = mesh.bbox
   const inView = (a: Alert) =>
-    !!b && a.zone.maxLat >= b.minLat && a.zone.minLat <= b.maxLat && a.zone.maxLon >= b.minLng && a.zone.minLon <= b.maxLng
+    !!b &&
+    alertZones(a).some(
+      (z) => z.maxLat >= b.minLat && z.minLat <= b.maxLat && z.maxLon >= b.minLng && z.minLon <= b.maxLng,
+    )
   return {
     here: watch.alerts.filter(inView),
     elsewhere: watch.alerts.filter((a) => !inView(a)),
@@ -116,11 +119,17 @@ function open(a: Alert) {
         {{ ago(watch.data.evaluatedAt) }}
       </p>
       <template v-if="watch.alerts.length">
-        <section v-for="g in [
+        <section
+          v-for="g in [
             { key: 'here', label: 'Dans la vue', list: split.here },
             { key: 'elsewhere', label: 'Ailleurs', list: split.elsewhere },
-          ]" :key="g.key" class="group">
-          <h4>{{ g.label }} <span class="mono n">{{ g.list.length }}</span></h4>
+          ]"
+          :key="g.key"
+          class="group"
+        >
+          <h4>
+            {{ g.label }} <span class="mono n">{{ g.list.length }}</span>
+          </h4>
           <ul v-if="g.list.length" class="alerts">
             <li v-for="a in g.list" :key="a.id">
               <button

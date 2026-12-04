@@ -33,6 +33,7 @@ const (
 	nameNearKm       = 30
 	cloneSpeedKmh    = 250.0
 	cloneMinKm       = 20.0
+	cloneBackKm      = 3.0 // back within this of the first place
 	influxMin        = 10
 	reboots          = 3
 	loginBurstMin    = 10
@@ -717,34 +718,12 @@ func (e *Engine) advertRules(ctx context.Context, now time.Time) ([]Alert, error
 				Facts:   []Fact{{"Remises à zéro (24 h)", fmt.Sprint(len(p.resets))}, {"Nœud", e.nameOf(key)}},
 			})
 		}
-		// C2: the same key advertised from places it could not travel
-		// between in time.
-		for i := 1; i < len(p.signed); i++ {
-			a, b := p.signed[i-1], p.signed[i]
-			if a.Latitude == nil || b.Latitude == nil {
-				continue
-			}
-			d := distKm(*a.Latitude, *a.Longitude, *b.Latitude, *b.Longitude)
-			h := math.Max(b.At.Sub(a.At).Hours(), 1.0/60)
-			if d < cloneMinKm || d/h < cloneSpeedKmh {
-				continue
-			}
-			// One reticle on each place: the two are far apart by definition.
-			for i, at := range []store.AdvertRow{a, b} {
-				var cz zone
-				cz.add(at.Latitude, at.Longitude)
-				out = append(out, Alert{
-					ID: fmt.Sprintf("C2:%s:%d", key, i), Rule: "C2", Severity: 3, Zone: cz.box(), Nodes: []NodeRef{ref},
-					Summary: fmt.Sprintf("%s · %.0f km en %s", e.nameOf(key), d, minutes(b.At.Sub(a.At))),
-					Facts: []Fact{
-						{"Position", fmt.Sprintf("%d/2 · %s", i+1, at.At.UTC().Format("02/01 15:04"))},
-						{"Distance", fmt.Sprintf("%.0f km", d)},
-						{"Intervalle", minutes(b.At.Sub(a.At))},
-						{"Vitesse impliquée", fmt.Sprintf("%.0f km/h", d/h)},
-					},
-				})
-			}
-			break
+		// C2: two devices on one key show as a position flipping back and
+		// forth, A → B → A, faster than anything travels. One jump alone is
+		// an owner fixing the position, or a GPS losing its fix.
+		if c, ok := e.clone(key, p.signed); ok {
+			c.Nodes = []NodeRef{ref}
+			out = append(out, c)
 		}
 	}
 	return out, nil
@@ -881,4 +860,54 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// clone looks for a key's position flipping back and forth: A, then B too far
+// to reach in time, then A again. Two reticles, one alert.
+func (e *Engine) clone(key string, rows []store.AdvertRow) (Alert, bool) {
+	var placed []store.AdvertRow
+	for _, r := range rows {
+		if r.Latitude != nil && r.Longitude != nil {
+			placed = append(placed, r)
+		}
+	}
+	jump := func(a, b store.AdvertRow) (km, kmh float64, ok bool) {
+		km = distKm(*a.Latitude, *a.Longitude, *b.Latitude, *b.Longitude)
+		kmh = km / math.Max(b.At.Sub(a.At).Hours(), 1.0/60)
+		return km, kmh, km >= cloneMinKm && kmh >= cloneSpeedKmh
+	}
+	for i := 0; i+2 < len(placed); i++ {
+		a, b := placed[i], placed[i+1]
+		km, kmh, ok := jump(a, b)
+		if !ok {
+			continue
+		}
+		// Back to A (within a few km) after B, too fast again.
+		flips := 1
+		for k := i + 2; k < len(placed); k++ {
+			c := placed[k]
+			if distKm(*a.Latitude, *a.Longitude, *c.Latitude, *c.Longitude) <= cloneBackKm {
+				if _, _, fast := jump(placed[k-1], c); fast {
+					flips++
+				}
+			}
+		}
+		if flips < 2 {
+			continue
+		}
+		var za, zb zone
+		za.add(a.Latitude, a.Longitude)
+		zb.add(b.Latitude, b.Longitude)
+		return Alert{
+			ID: "C2:" + key, Rule: "C2", Severity: 3, Zone: za.box(), Zones: []Zone{zb.box()},
+			Summary: fmt.Sprintf("%s · %.0f km · %d allers-retours", e.nameOf(key), km, flips),
+			Facts: []Fact{
+				{"Distance", fmt.Sprintf("%.0f km", km)},
+				{"Allers-retours", fmt.Sprint(flips)},
+				{"Vitesse impliquée", fmt.Sprintf("%.0f km/h", kmh)},
+				{"1er saut", b.At.UTC().Format("02/01 15:04")},
+			},
+		}, true
+	}
+	return Alert{}, false
 }

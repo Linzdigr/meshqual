@@ -131,27 +131,39 @@ func TestForgedAdvertAndClone(t *testing.T) {
 	e, _, k := setup(f)
 	f.adverts = []store.AdvertRow{
 		{At: now.Add(-time.Hour), Key: k["A"], Name: "Imposteur", SignatureOK: false, Observer: k["O"]},
-		// B: Morlaix then Rennes (190 km) 20 minutes later.
+		// B: Morlaix, Rennes (190 km) 20 minutes later, Morlaix again.
 		{At: now.Add(-2 * time.Hour), Key: k["B"], SignatureOK: true, Latitude: pos(48.58), Longitude: pos(-3.83)},
 		{At: now.Add(-100 * time.Minute), Key: k["B"], SignatureOK: true, Latitude: pos(48.11), Longitude: pos(-1.68)},
+		{At: now.Add(-80 * time.Minute), Key: k["B"], SignatureOK: true, Latitude: pos(48.581), Longitude: pos(-3.83)},
 	}
 	got := rules(e)
 	if a, ok := got["F2"]; !ok || a.Severity != 3 || a.Nodes[0].Key != k["A"] {
 		t.Errorf("F2 = %+v", got["F2"])
 	}
-	// A clone gets one small reticle on each place, never one spanning both.
-	clones := 0
+	// A clone is one alert with a reticle on each place, never one box over both.
+	var clones []Alert
 	alerts, _, _ := e.Snapshot()
 	for _, a := range alerts {
 		if a.Rule == "C2" {
-			clones++
-			if a.Zone.spanKm() > maxZoneKm {
-				t.Errorf("C2 zone spans %.0f km", a.Zone.spanKm())
-			}
+			clones = append(clones, a)
 		}
 	}
-	if clones != 2 {
-		t.Errorf("%d C2 alerts, want 2", clones)
+	if len(clones) != 1 || len(clones[0].Zones) != 1 || clones[0].Zone.spanKm() > maxZoneKm {
+		t.Errorf("C2 = %+v", clones)
+	}
+}
+
+// One jump and no way back: the owner moved the node, or fixed its position.
+func TestOneJumpIsNoClone(t *testing.T) {
+	f := &fake{}
+	e, _, k := setup(f)
+	f.adverts = []store.AdvertRow{
+		{At: now.Add(-2 * time.Hour), Key: k["B"], SignatureOK: true, Latitude: pos(48.58), Longitude: pos(-3.83)},
+		{At: now.Add(-115 * time.Minute), Key: k["B"], SignatureOK: true, Latitude: pos(48.11), Longitude: pos(-1.68)},
+		{At: now.Add(-time.Hour), Key: k["B"], SignatureOK: true, Latitude: pos(48.11), Longitude: pos(-1.68)},
+	}
+	if _, ok := rules(e)["C2"]; ok {
+		t.Error("a single move flagged as a clone")
 	}
 }
 

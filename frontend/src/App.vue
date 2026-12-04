@@ -21,7 +21,7 @@ import type { NodeSearchHit, PacketTrace } from '@/api/types'
 import PacketCard from '@/components/PacketCard.vue'
 import WatchPanel from '@/components/WatchPanel.vue'
 import { useWatchStore } from '@/stores/watch'
-import { reticleGeoJSON, SEVERITY_LABEL } from '@/map/reticle'
+import { alertZones, reticleGeoJSON, SEVERITY_LABEL } from '@/map/reticle'
 import type { Alert } from '@/api/types'
 import { packetPath } from '@/map/packetPath'
 import { useTraceStore } from '@/stores/trace'
@@ -396,12 +396,11 @@ watch(
   },
 )
 function frameAlert(a: Alert) {
-  const z = a.zone
   meshMap.value?.focusPoints(
-    [
-      [z.minLon, z.minLat],
-      [z.maxLon, z.maxLat],
-    ],
+    alertZones(a).flatMap((z) => [
+      [z.minLon, z.minLat] as [number, number],
+      [z.maxLon, z.maxLat] as [number, number],
+    ]),
     focusPadding(),
   )
 }

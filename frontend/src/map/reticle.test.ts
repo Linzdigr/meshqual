@@ -46,3 +46,15 @@ describe('reticleGeoJSON', () => {
     expect([...on].sort()).toEqual(['a', 'b'])
   })
 })
+
+describe('alerts with several places', () => {
+  it('frames each place with its own reticle', () => {
+    const a = {
+      ...alert('c'),
+      zones: [{ minLat: 47, minLon: -2, maxLat: 47.1, maxLon: -1.9 }],
+    }
+    const fc = reticleGeoJSON([a], null, null)
+    const rings = (fc.features as F[]).filter((f) => f.properties.part === 'ring')
+    expect(rings).toHaveLength(2)
+  })
+})
