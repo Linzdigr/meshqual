@@ -531,7 +531,8 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 		})
 	}
 
-	// D2: active repeaters in one zone answering to the same one-byte path
+	// D2: active repeaters in one zone, both on one-byte path hashes, answering
+	// to the same byte
 	// hash: a hop through either cannot be told apart. A collision, not an
 	// attack, but it blinds the map and confuses direct routes there.
 	var relays []store.NodeRow
@@ -550,8 +551,10 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 		for i := 0; i < len(ns); i++ {
 			for j := i + 1; j < len(ns); j++ {
 				x, y := ns[i], ns[j]
-				// Two-byte hashes on both sides tell them apart.
-				if x.PathHashSize >= 2 && y.PathHashSize >= 2 {
+				// Both known to identify on one byte: a wider hash on either side
+				// tells them apart, and an unknown width proves nothing (0 until
+				// an advert reveals it).
+				if x.PathHashSize != 1 || y.PathHashSize != 1 {
 					continue
 				}
 				d := distKm(*x.Latitude, *x.Longitude, *y.Latitude, *y.Longitude)

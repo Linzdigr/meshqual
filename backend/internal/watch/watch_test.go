@@ -282,7 +282,10 @@ func TestOneByteCollisionInOneZone(t *testing.T) {
 	c := relay("A4"+strings.Repeat("03", 31), 1, 47.0)  // far
 	d := relay("B7"+strings.Repeat("01", 31), 2, 48.58)
 	e2 := relay("B7"+strings.Repeat("02", 31), 2, 48.59) // both two-byte
-	f := &fake{nodes: []store.NodeRow{a, b, c, d, e2}}
+	// Next door to a on the same byte, but on two bytes, or width unknown.
+	wide := relay("A4"+strings.Repeat("04", 31), 2, 48.585)
+	unknown := relay("A4"+strings.Repeat("05", 31), 0, 48.575)
+	f := &fake{nodes: []store.NodeRow{a, b, c, d, e2, wide, unknown}}
 	e, _, _ := setup(f)
 	e.Evaluate(context.Background())
 	alerts, _, _ := e.Snapshot()
