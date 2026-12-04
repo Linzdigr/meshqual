@@ -130,7 +130,7 @@ func TestForgedAdvertAndClone(t *testing.T) {
 	f := &fake{}
 	e, _, k := setup(f)
 	f.adverts = []store.AdvertRow{
-		{At: now.Add(-time.Hour), Key: k["A"], Name: "Imposteur", SignatureOK: false, Observer: k["O"]},
+		{At: now.Add(-time.Hour), Key: k["A"], Name: "Imposteur", SignatureOK: false, Observer: k["O"], PacketHash: "F1"},
 		// B: Morlaix, Rennes (190 km) 20 minutes later, Morlaix again.
 		{At: now.Add(-2 * time.Hour), Key: k["B"], SignatureOK: true, Latitude: pos(48.58), Longitude: pos(-3.83)},
 		{At: now.Add(-100 * time.Minute), Key: k["B"], SignatureOK: true, Latitude: pos(48.11), Longitude: pos(-1.68)},
@@ -350,5 +350,34 @@ func TestReplacementIsNoUsurpation(t *testing.T) {
 	}
 	if !got["C1"] || !got["D1"] {
 		t.Errorf("concurrent usurpation missed: %+v", alerts)
+	}
+}
+
+// A bad signature heard by one observer, on a key a few bits off a real one
+// with the same name: that node's advert, damaged on the way. Not a forgery.
+// The same packet heard by two observers was sent as is: a forgery.
+func TestCorruptionIsNoForgery(t *testing.T) {
+	f := &fake{}
+	e, _, k := setup(f)
+	damaged := []byte(k["A"])
+	damaged[30] = 'F' // a few bits off A's key
+	f.adverts = []store.AdvertRow{{At: now.Add(-time.Hour), Key: string(damaged), Name: "nA", Observer: k["O"], PacketHash: "C1"}}
+	if _, ok := rules(e)["F2"]; ok {
+		t.Fatal("corrupted reception flagged as forgery")
+	}
+	// A's own key, its own name, one observer: a damaged copy too.
+	f.adverts = []store.AdvertRow{{At: now.Add(-time.Hour), Key: k["A"], Name: "nA", Observer: k["O"], PacketHash: "C2"}}
+	e.alerts = map[string]*Alert{}
+	if _, ok := rules(e)["F2"]; ok {
+		t.Fatal("damaged copy of a real advert flagged")
+	}
+	// The same bad packet received by two observers: on the air as is.
+	f.adverts = []store.AdvertRow{
+		{At: now.Add(-time.Hour), Key: k["A"], Name: "nA", Observer: k["O"], PacketHash: "C3"},
+		{At: now.Add(-time.Hour), Key: k["A"], Name: "nA", Observer: k["P"], PacketHash: "C3"},
+	}
+	e.alerts = map[string]*Alert{}
+	if a, ok := rules(e)["F2"]; !ok || a.Severity != 3 {
+		t.Fatalf("airborne forgery missed: %+v", a)
 	}
 }

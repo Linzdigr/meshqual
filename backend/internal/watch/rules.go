@@ -2,8 +2,10 @@ package watch
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"math"
+	"math/bits"
 	"sort"
 	"strings"
 	"time"
@@ -36,6 +38,7 @@ const (
 	cloneBackKm      = 3.0 // back within this of the first place
 	influxMin        = 10
 	reboots          = 3
+	corruptBits      = 24 // a key this close to a known one is that one, damaged
 	loginBurstMin    = 10
 	mappingMin       = 40
 	echoMinFloods    = 50
@@ -660,37 +663,9 @@ func (e *Engine) advertRules(ctx context.Context, now time.Time) ([]Alert, error
 	var out []Alert
 	for key, p := range byKey {
 		ref, lat, lon := e.node(key, "nœud visé")
-		// F2: a forged advert claiming this key.
-		if len(p.forged) > 0 {
-			var z zone
-			z.add(lat, lon)
-			nodes := []NodeRef{ref}
-			obs := map[string]bool{}
-			var names []string
-			for _, a := range p.forged {
-				z.add(a.Latitude, a.Longitude)
-				if a.Name != "" && !contains(names, a.Name) {
-					names = append(names, a.Name)
-				}
-				if a.Observer != "" && !obs[a.Observer] {
-					obs[a.Observer] = true
-					r, olat, olon := e.node(a.Observer, "observateur")
-					nodes = append(nodes, r)
-					z.add(olat, olon)
-				}
-			}
-			if z.ok() {
-				out = append(out, Alert{
-					ID: "F2:" + key, Rule: "F2", Severity: 3, Zone: z.box(), Nodes: nodes,
-					Summary: fmt.Sprintf("%d fausse%s annonce%s · %s", len(p.forged), plural(len(p.forged)), plural(len(p.forged)), e.nameOf(key)),
-					Facts: []Fact{
-						{"Annonces falsifiées", fmt.Sprint(len(p.forged))},
-						{"Clé visée", e.nameOf(key)},
-						{"Noms annoncés", firstNonEmpty(strings.Join(names, ", "), "—")},
-						{"Dernière", p.forged[len(p.forged)-1].At.UTC().Format("02/01 15:04")},
-					},
-				})
-			}
+		// F2: an advert with a bad signature that was really sent as such.
+		if f, ok := e.forgery(key, p.forged); ok {
+			out = append(out, f)
 		}
 		var z zone
 		z.add(lat, lon)
@@ -910,4 +885,126 @@ func (e *Engine) clone(key string, rows []store.AdvertRow) (Alert, bool) {
 		}, true
 	}
 	return Alert{}, false
+}
+
+// forgery tells a forged advert from a corrupted reception. Both fail the
+// signature, but corruption is one receiver's bit errors: a key a few bits off
+// a known one, or the known node's own advert slightly damaged, heard by one
+// observer. A forgery is sent on the air as is: several observers receive the
+// very same packet, or it claims a real key with another name or position.
+func (e *Engine) forgery(key string, rows []store.AdvertRow) (Alert, bool) {
+	if len(rows) == 0 {
+		return Alert{}, false
+	}
+	// A key a few bits from a known node's: that node's advert, damaged.
+	if !e.known(key) && e.nearKey(key) != "" {
+		return Alert{}, false
+	}
+	observers := map[string]map[string]bool{} // per packet
+	var names []string
+	airborne, divergent := false, false
+	n, _ := e.r.Get(key)
+	for _, a := range rows {
+		if observers[a.PacketHash] == nil {
+			observers[a.PacketHash] = map[string]bool{}
+		}
+		observers[a.PacketHash][a.Observer] = true
+		airborne = airborne || len(observers[a.PacketHash]) >= 2
+		if a.Name != "" && !contains(names, a.Name) {
+			names = append(names, a.Name)
+		}
+		if e.known(key) {
+			moved := n.Latitude != nil && a.Latitude != nil &&
+				distKm(*n.Latitude, *n.Longitude, *a.Latitude, *a.Longitude) > 1
+			renamed := a.Name != "" && a.Name != n.Name && editDistance(a.Name, n.Name) > 2
+			divergent = divergent || moved || renamed
+		}
+	}
+	if !airborne && !divergent {
+		return Alert{}, false
+	}
+	ref, lat, lon := e.node(key, "nœud visé")
+	var z zone
+	z.add(lat, lon)
+	nodes := []NodeRef{ref}
+	seen := map[string]bool{}
+	for _, a := range rows {
+		z.add(a.Latitude, a.Longitude)
+		if a.Observer != "" && !seen[a.Observer] {
+			seen[a.Observer] = true
+			r, olat, olon := e.node(a.Observer, "observateur")
+			nodes = append(nodes, r)
+			z.add(olat, olon)
+		}
+	}
+	if !z.ok() {
+		return Alert{}, false
+	}
+	why := "contenu divergent"
+	if airborne {
+		why = "émise sur les ondes"
+	}
+	return Alert{
+		ID: "F2:" + key, Rule: "F2", Severity: 3, Zone: z.box(), Nodes: nodes,
+		Summary: fmt.Sprintf("%s · %s", e.nameOf(key), why),
+		Facts: []Fact{
+			{"Annonces falsifiées", fmt.Sprint(len(rows))},
+			{"Observateurs", fmt.Sprint(len(seen))},
+			{"Clé visée", e.nameOf(key)},
+			{"Noms annoncés", firstNonEmpty(strings.Join(names, ", "), "—")},
+			{"Dernière", rows[len(rows)-1].At.UTC().Format("02/01 15:04")},
+		},
+	}, true
+}
+
+func (e *Engine) known(key string) bool {
+	_, ok := e.r.Get(key)
+	return ok
+}
+
+// nearKey is a known node's key within corruptBits bits of key, "" if none.
+func (e *Engine) nearKey(key string) string {
+	raw, err := hex.DecodeString(key)
+	if err != nil {
+		return ""
+	}
+	for _, n := range e.r.Nodes() {
+		other, err := hex.DecodeString(n.Key)
+		if err != nil || len(other) != len(raw) {
+			continue
+		}
+		d := 0
+		for i := range raw {
+			d += bits.OnesCount8(raw[i] ^ other[i])
+			if d > corruptBits {
+				break
+			}
+		}
+		if d <= corruptBits {
+			return n.Key
+		}
+	}
+	return ""
+}
+
+// editDistance is the Levenshtein distance between two strings, in runes.
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur := make([]int, len(rb)+1)
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(rb)]
 }

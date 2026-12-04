@@ -289,7 +289,7 @@ tracker). An alert is an anomaly, not proof: a broken node trips most rules.
 | E1 Mot de passe forcé | 10+ anonymous login requests to one destination in 10 min |
 | E2 Cartographie active | 40+ traces or discovery requests from one entry point in 10 min |
 | F1 Observateur douteux | an observer with a busy neighbour within 25 km, whose floods of 3+ hops others confirm under 5 % |
-| F2 Annonce falsifiée | an advert whose Ed25519 signature fails |
+| F2 Annonce falsifiée | an advert whose Ed25519 signature fails and was sent as such: the same packet heard by 2+ observers, or a real key claimed with another name (3+ edits) or position (1+ km). One receiver's bit errors (a key a few bits off a known one, or a known node's own advert damaged) are not flagged |
 
 Every alert fits in 60 km; one that would not is dropped. Below zoom 7 an
 alert is a screen-size reticle. A newcomer counts only once it has sent a

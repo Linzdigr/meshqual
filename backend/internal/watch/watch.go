@@ -101,7 +101,7 @@ var Rules = []Rule{
 	{"E1", "Mot de passe forcé", "Connexions anonymes en rafale."},
 	{"E2", "Cartographie active", "Traces et découvertes en masse."},
 	{"F1", "Observateur douteux", "Réceptions que nul autre ne confirme."},
-	{"F2", "Annonce falsifiée", "Signature invalide."},
+	{"F2", "Annonce falsifiée", "Signature invalide, émise telle quelle."},
 }
 
 var ruleTitle = func() map[string]string {
