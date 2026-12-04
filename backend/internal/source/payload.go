@@ -147,12 +147,16 @@ func parseStatus(sourceID, topic, region, observerKey string, body []byte, now t
 	var p struct {
 		Status string `json:"status"`
 		State  string `json:"state"`
+		Stats  struct {
+			PacketsReceived *int64 `json:"packets_received"`
+		} `json:"stats"`
 	}
 	_ = json.Unmarshal(body, &p)
 	state := strings.ToLower(firstNonEmpty(p.Status, p.State, strings.TrimSpace(string(body))))
 	return Observation{
 		SourceID: sourceID, ObserverKey: strings.ToUpper(observerKey), Region: strings.ToUpper(region),
-		ReceivedAt: now, Topic: topic, Status: &ObserverStatus{Online: !strings.Contains(state, "offline")},
+		ReceivedAt: now, Topic: topic,
+		Status: &ObserverStatus{Online: !strings.Contains(state, "offline"), PacketsReceived: p.Stats.PacketsReceived},
 	}
 }
 

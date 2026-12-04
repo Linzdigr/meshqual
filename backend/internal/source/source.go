@@ -63,4 +63,9 @@ type Reporter interface{ Stats() Stats }
 // so a silent observer can be told from a silent zone.
 type ObserverStatus struct {
 	Online bool
+	// PacketsReceived is the observer radio's own reception counter
+	// (stats.packets_received), when its client publishes one.
+	PacketsReceived *int64
+	// Retained: the broker's stored copy, replayed on subscribe, not news.
+	Retained bool
 }

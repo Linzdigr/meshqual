@@ -98,3 +98,15 @@ func TestSplitTopicTolerance(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStatusReadsTheRadioCounter(t *testing.T) {
+	body := `{"status":"online","stats":{"uptime_secs":118503,"packets_received":27476,"errors":0}}`
+	obs, err := parseObservation("s1", "meshcore/MSY/abcd/status", []byte(body), time.Now())
+	if err != nil || obs.Status == nil || obs.Status.PacketsReceived == nil || *obs.Status.PacketsReceived != 27476 {
+		t.Fatalf("%+v %v", obs.Status, err)
+	}
+	obs, _ = parseObservation("s1", "meshcore/MSY/abcd/status", []byte(`{"status":"online"}`), time.Now())
+	if obs.Status.PacketsReceived != nil {
+		t.Error("counter invented")
+	}
+}

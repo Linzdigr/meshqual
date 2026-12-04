@@ -21,7 +21,6 @@ type fake struct {
 	dests   map[int16][]store.DestCount
 	long    []store.LongFlood
 	echo    []store.ObserverEcho
-	obsRate []store.ObserverRate
 	adverts []store.AdvertRow
 	nodes   []store.NodeRow
 }
@@ -46,9 +45,6 @@ func (f *fake) WatchLongFloods(context.Context, time.Time, int) ([]store.LongFlo
 }
 func (f *fake) WatchObserverEcho(context.Context, time.Time) ([]store.ObserverEcho, error) {
 	return f.echo, nil
-}
-func (f *fake) WatchObserverRates(context.Context, time.Time, time.Time) ([]store.ObserverRate, error) {
-	return f.obsRate, nil
 }
 func (f *fake) WatchAdverts(context.Context, time.Time) ([]store.AdvertRow, error) {
 	return f.adverts, nil
@@ -190,24 +186,43 @@ func TestHashSquat(t *testing.T) {
 	}
 }
 
-func TestJammingNeedsAConnectedUsuallyBusyObserver(t *testing.T) {
+func TestJammingNeedsLiveObserversWithDeafRadios(t *testing.T) {
 	f := &fake{}
 	e, p, k := setup(f)
-	f.obsRate = []store.ObserverRate{{Observer: k["O"], PerHour: 120}, {Observer: k["P"], PerHour: 90}}
+	n := func(v int64) *int64 { return &v }
+	// Two observers counting ~120 packets/h for an hour, then nothing for
+	// 30 min, their status still coming every 2 min.
 	for _, o := range []string{k["O"], k["P"]} {
-		p.Packet(o, now.Add(-40*time.Minute))
-		p.Status(o, true, now.Add(-2*time.Minute))
+		p.Status(o, true, now.Add(-90*time.Minute), n(1000))
+		p.Status(o, true, now.Add(-30*time.Minute), n(1120))
+		for m := 28; m >= 2; m -= 2 {
+			p.Status(o, true, now.Add(-time.Duration(m)*time.Minute), n(1120))
+		}
 	}
 	a, ok := rules(e)["B5"]
 	if !ok || a.Severity != 2 || len(a.Nodes) != 2 {
 		t.Fatalf("B5 = %+v", a)
 	}
-	// Offline (last will): not jamming.
-	p.Status(k["O"], false, now.Add(-time.Minute))
-	p.Status(k["P"], false, now.Add(-time.Minute))
-	e.alerts = map[string]*Alert{}
-	if _, ok := rules(e)["B5"]; ok {
-		t.Error("offline observers flagged")
+	// Radios still counting: their packets just do not reach us. Not jamming.
+	f2 := &fake{}
+	e2, p2, k2 := setup(f2)
+	for _, o := range []string{k2["O"], k2["P"]} {
+		p2.Status(o, true, now.Add(-90*time.Minute), n(1000))
+		p2.Status(o, true, now.Add(-2*time.Minute), n(1180))
+	}
+	if _, ok := rules(e2)["B5"]; ok {
+		t.Error("counting radios flagged")
+	}
+	// No live status for 20 min: the observer is down, not the air.
+	f3 := &fake{}
+	e3, p3, k3 := setup(f3)
+	for _, o := range []string{k3["O"], k3["P"]} {
+		p3.Status(o, true, now.Add(-90*time.Minute), n(1000))
+		p3.Status(o, true, now.Add(-30*time.Minute), n(1120))
+		p3.Status(o, true, now.Add(-20*time.Minute), n(1120))
+	}
+	if _, ok := rules(e3)["B5"]; ok {
+		t.Error("silent observers flagged")
 	}
 }
 
@@ -291,5 +306,37 @@ func TestOneByteCollisionInOneZone(t *testing.T) {
 	alerts, _, _ := e.Snapshot()
 	if len(alerts) != 1 || alerts[0].Rule != "D2" || alerts[0].Severity != 1 {
 		t.Fatalf("alerts %+v, want the A4 pair only", alerts)
+	}
+}
+
+// An owner replacing a node (new key, same name, even a vanity key on the
+// same hash): the old one goes off the air when the new one comes on. Not a
+// usurpation, unless both stay on the air together.
+func TestReplacementIsNoUsurpation(t *testing.T) {
+	old := store.NodeRow{Key: "4242" + strings.Repeat("11", 30), Name: "Fr29_Relais", NodeType: meshcore.AdvTypeRepeater,
+		PathHashSize: 2, FirstSeen: now.Add(-90 * 24 * time.Hour), Latitude: pos(48.58), Longitude: pos(-3.83)}
+	nw := store.NodeRow{Key: "4242" + strings.Repeat("22", 30), Name: "Fr29_Relais", NodeType: meshcore.AdvTypeRepeater,
+		PathHashSize: 2, FirstSeen: now.Add(-20 * time.Hour), LastSeen: now, Latitude: pos(48.581), Longitude: pos(-3.83)}
+	signed := []store.AdvertRow{{At: now.Add(-time.Hour), Key: nw.Key, SignatureOK: true}}
+
+	// Old one last heard 30 min after the new one appeared: a swap.
+	old.LastSeen = nw.FirstSeen.Add(30 * time.Minute)
+	f := &fake{nodes: []store.NodeRow{old, nw}, adverts: signed}
+	e, _, _ := setup(f)
+	e.Evaluate(context.Background())
+	if alerts, _, _ := e.Snapshot(); len(alerts) != 0 {
+		t.Fatalf("replacement flagged: %+v", alerts)
+	}
+
+	// Both still on the air: name and hash taken while the original runs.
+	f.nodes[0].LastSeen = now.Add(-10 * time.Minute)
+	e.Evaluate(context.Background())
+	alerts, _, _ := e.Snapshot()
+	got := map[string]bool{}
+	for _, a := range alerts {
+		got[a.Rule] = true
+	}
+	if !got["C1"] || !got["D1"] {
+		t.Errorf("concurrent usurpation missed: %+v", alerts)
 	}
 }

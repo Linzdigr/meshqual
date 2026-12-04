@@ -388,8 +388,12 @@ function onCommand(cmd: string) {
 }
 watch(
   () => [monitor.on, monitor.alerts, monitor.selected, monitor.hovered?.id ?? null] as const,
-  ([on, alerts, sel, hov]) =>
-    meshMap.value?.setAlerts(on ? reticleGeoJSON(alerts, sel, hov) : { type: 'FeatureCollection', features: [] }),
+  ([on, alerts, sel, hov]) => {
+    // A selected alert has the map to itself: its reticle alone, its nodes ringed.
+    const shown = sel ? alerts.filter((a) => a.id === sel) : alerts
+    meshMap.value?.setAlerts(on ? reticleGeoJSON(shown, sel, hov) : { type: 'FeatureCollection', features: [] })
+    meshMap.value?.setAlertNodes(on && sel ? (shown[0]?.nodes.map((n) => n.key) ?? []) : [])
+  },
 )
 function frameAlert(a: Alert) {
   const z = a.zone
@@ -412,7 +416,11 @@ function onSelectAlert(id: string) {
 watch(
   () =>
     packetDrawn.value?.routes ??
-    (monitor.on ? monitor.alerts.map((a) => a.nodes.map((n) => n.key)) : null) ??
+    (monitor.on
+      ? monitor.selectedAlert
+        ? [monitor.selectedAlert.nodes.map((n) => n.key)]
+        : monitor.alerts.map((a) => a.nodes.map((n) => n.key))
+      : null) ??
     trace.focusPaths,
   (routes) => meshMap.value?.setTraceFocus(routes),
 )

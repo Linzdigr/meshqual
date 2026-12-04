@@ -177,6 +177,8 @@ defineExpose({
   hoverLink: (linkId: string | null) => map.hoverLink(linkId),
   /** ATTACK_MONITOR reticles (map/reticle). */
   setAlerts: (fc: { type: 'FeatureCollection'; features: unknown[] }) => map.setAlerts(fc),
+  /** Rings the given nodes in the reticle red. */
+  setAlertNodes: (keys: string[]) => map.setAlertNodes(keys),
   /** Draws the way a packet went (map/packetPath); an empty collection clears it. */
   setPacketPath: (fc: { type: 'FeatureCollection'; features: unknown[] }) => map.setPacketPath(fc),
   /** Draws the proposed sites (siting/plan sitesGeoJSON). */

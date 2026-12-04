@@ -297,7 +297,9 @@ func (p *Pipeline) handle(obs source.Observation) {
 		return
 	}
 	if obs.Status != nil {
-		p.Presence.Status(obs.ObserverKey, obs.Status.Online, obs.ReceivedAt)
+		if !obs.Status.Retained {
+			p.Presence.Status(obs.ObserverKey, obs.Status.Online, obs.ReceivedAt, obs.Status.PacketsReceived)
+		}
 		return
 	}
 	d, err := Decode(obs, p.Resolver)

@@ -87,9 +87,6 @@ func TestWatchQueries(t *testing.T) {
 	if err != nil || len(echo) != 2 {
 		t.Errorf("echo %+v %v", echo, err)
 	}
-	if r, err := pg.WatchObserverRates(ctx, now.Add(-24*time.Hour), now); err != nil || len(r) < 2 {
-		t.Errorf("observer rates %+v %v", r, err)
-	}
 	adv, err := pg.WatchAdverts(ctx, now.Add(-24*time.Hour))
 	if err != nil || len(adv) != 4 || !adv[2].Replay || adv[3].SignatureOK || adv[1].Replay {
 		t.Errorf("adverts %+v %v", adv, err)

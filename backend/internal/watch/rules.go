@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yvanferez/meshqual/backend/internal/ingest"
 	"github.com/yvanferez/meshqual/backend/internal/meshcore"
 	"github.com/yvanferez/meshqual/backend/internal/store"
 )
@@ -25,6 +26,7 @@ const (
 	targetBurstMin   = 40 // packets to one destination in 10 min
 	longFloodHops    = 30
 	jamSilence       = 15 * time.Minute
+	jamHeartbeat     = 5 * time.Minute // a live status this recent: the observer runs
 	jamMinPerHour    = 20.0
 	nameOverlap      = 48 * time.Hour
 	nameMaxKeys      = 3 // more keys under one name: a default name
@@ -41,7 +43,9 @@ const (
 	squatEstablished = 14 * 24 * time.Hour
 	squatNew         = 7 * 24 * time.Hour
 	squatNearKm      = 30
-	collisionKm      = 15 // one-byte twins this close share a zone
+	activeWithin     = 24 * time.Hour // both heard this recently
+	overlapMin       = time.Hour      // the original heard this long after the newcomer appeared
+	collisionKm      = 15             // one-byte twins this close share a zone
 )
 
 var payloadLabel = map[uint8]string{
@@ -344,49 +348,31 @@ func (e *Engine) longFloods(ctx context.Context, now time.Time) ([]Alert, error)
 	return out, nil
 }
 
-// B5: observers still connected (status messages) but hearing nothing,
-// where they usually hear plenty. Several nearby at once: likely jamming.
-func (e *Engine) jamming(ctx context.Context, now time.Time) ([]Alert, error) {
+// B5: observers alive (a live status message lately) whose radio stopped
+// receiving: its own reception counter has not moved for jamSilence, where
+// it usually climbs. Proof the observer runs and its radio hears nothing; a
+// broken MQTT link or a dead observer says nothing. Several nearby at once:
+// the air, likely jamming.
+func (e *Engine) jamming(_ context.Context, now time.Time) ([]Alert, error) {
 	if e.presence == nil {
 		return nil, nil
 	}
-	var silent []string
-	since := map[string]time.Time{}
-	for _, st := range e.presence.Snapshot() {
-		// Silent since a packet we saw: one never heard since relayd started
-		// tells nothing (its packets may not reach this broker at all).
-		if !st.Online || st.LastPacket.IsZero() || now.Sub(st.LastPacket) < jamSilence {
-			continue
-		}
-		silent = append(silent, st.Key)
-		since[st.Key] = st.LastPacket
-	}
-	if len(silent) == 0 {
-		return nil, nil
-	}
-	rates, err := e.src.WatchObserverRates(ctx, now.Add(-24*time.Hour), now.Add(-time.Hour))
-	if err != nil {
-		return nil, fmt.Errorf("B5: %w", err)
-	}
-	usual := map[string]float64{}
-	for _, r := range rates {
-		usual[r.Observer] = r.PerHour
-	}
 	type obs struct {
-		key      string
+		st       ingest.ObserverState
 		lat, lon *float64
 		ref      NodeRef
 	}
 	var hit []obs
-	for _, k := range silent {
-		if usual[k] < jamMinPerHour {
+	for _, st := range e.presence.Snapshot() {
+		if !st.Online || now.Sub(st.LastStatus) > jamHeartbeat || st.RxSince.IsZero() ||
+			now.Sub(st.RxChangedAt) < jamSilence || st.RxPerHour() < jamMinPerHour {
 			continue
 		}
-		ref, lat, lon := e.node(k, "observateur")
+		ref, lat, lon := e.node(st.Key, "observateur")
 		if lat == nil {
 			continue
 		}
-		hit = append(hit, obs{k, lat, lon, ref})
+		hit = append(hit, obs{st, lat, lon, ref})
 	}
 	// Observers within 30 km of each other share one alert.
 	used := map[int]bool{}
@@ -403,32 +389,34 @@ func (e *Engine) jamming(ctx context.Context, now time.Time) ([]Alert, error) {
 				used[j] = true
 			}
 		}
-		var z zone
-		var nodes []NodeRef
-		var keys []string
-		for _, o := range group {
-			z.add(o.lat, o.lon)
-			nodes = append(nodes, o.ref)
-			keys = append(keys, o.key)
-		}
-		sort.Strings(keys)
-		// One observer going quiet is its own trouble; several nearby at once
-		// is the air.
+		// One radio going deaf is its own trouble; several nearby at once is
+		// the air.
 		if len(group) < 2 {
 			continue
 		}
+		var z zone
+		var nodes []NodeRef
+		var keys []string
+		quiet, usual := time.Duration(0), 0.0
+		for _, o := range group {
+			z.add(o.lat, o.lon)
+			nodes = append(nodes, o.ref)
+			keys = append(keys, o.st.Key)
+			quiet = max(quiet, now.Sub(o.st.RxChangedAt))
+			usual += o.st.RxPerHour()
+		}
+		sort.Strings(keys)
 		sev := Severity(2)
 		if len(group) >= 3 {
 			sev = 3
 		}
-		quiet := now.Sub(since[group[0].key])
 		out = append(out, Alert{
 			ID: "B5:" + strings.Join(keys, ","), Rule: "B5", Severity: sev, Zone: z.box(), Nodes: nodes,
-			Summary: fmt.Sprintf("%d observateur%s muet%s · %s", len(group), plural(len(group)), plural(len(group)), minutes(quiet)),
+			Summary: fmt.Sprintf("%d radios sourdes · %s", len(group), minutes(quiet)),
 			Facts: []Fact{
-				{"Observateurs muets", fmt.Sprint(len(group))},
-				{"Silence", minutes(quiet)},
-				{"Débit habituel", fmt.Sprintf("%.0f /h", usual[group[0].key])},
+				{"Observateurs actifs", fmt.Sprint(len(group))},
+				{"Réception radio nulle", minutes(quiet)},
+				{"Réception habituelle", fmt.Sprintf("%.0f /h", usual/float64(len(group)))},
 			},
 		})
 	}
@@ -463,6 +451,14 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 	near := func(a, b store.NodeRow, km float64) bool {
 		return a.Latitude != nil && b.Latitude != nil && distKm(*a.Latitude, *a.Longitude, *b.Latitude, *b.Longitude) <= km
 	}
+	// Both nodes on the air at once: the original still heard well after the
+	// newcomer appeared, and both lately. An owner replacing a node (new
+	// hardware, reflashed key, even a vanity key on the same hash) takes the
+	// old one off the air: one at a time is a replacement, not a usurpation.
+	concurrent := func(old, nw store.NodeRow) bool {
+		lo, ln := e.lastHeard(old), e.lastHeard(nw)
+		return now.Sub(lo) <= activeWithin && now.Sub(ln) <= activeWithin && lo.Sub(nw.FirstSeen) >= overlapMin
+	}
 
 	// C1: a newcomer taking the exact name of an established node of the same
 	// kind, nearby. A name many keys share (a factory default) proves nothing.
@@ -485,7 +481,8 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 				continue
 			}
 			for _, nw := range ns {
-				if nw.Key == old.Key || !isNew(nw) || nw.NodeType != old.NodeType || !near(old, nw, nameNearKm) {
+				if nw.Key == old.Key || !isNew(nw) || nw.NodeType != old.NodeType || !near(old, nw, nameNearKm) ||
+					!concurrent(old, nw) {
 					continue
 				}
 				var z zone
@@ -499,6 +496,7 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 						{"Nom", name},
 						{"Original depuis", old.FirstSeen.UTC().Format("02/01/06")},
 						{"Homonyme depuis", nw.FirstSeen.UTC().Format("02/01 15:04")},
+						{"Original entendu", e.lastHeard(old).UTC().Format("02/01 15:04")},
 						{"Distance", fmt.Sprintf("%.1f km", distKm(*old.Latitude, *old.Longitude, *nw.Latitude, *nw.Longitude))},
 					},
 				})
@@ -604,7 +602,7 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 			}
 			// One byte is 256 values: a twin nearby is as likely chance as
 			// intent, and the mesh lives with such collisions anyway.
-			if w < 2 || !near(old, nw, squatNearKm) {
+			if w < 2 || !near(old, nw, squatNearKm) || !concurrent(old, nw) {
 				continue
 			}
 			sev := Severity(3)

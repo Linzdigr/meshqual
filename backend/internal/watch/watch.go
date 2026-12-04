@@ -29,7 +29,6 @@ type Source interface {
 	WatchDestCounts(ctx context.Context, since time.Time, types []int16) ([]store.DestCount, error)
 	WatchLongFloods(ctx context.Context, since time.Time, minHops int) ([]store.LongFlood, error)
 	WatchObserverEcho(ctx context.Context, since time.Time) ([]store.ObserverEcho, error)
-	WatchObserverRates(ctx context.Context, since, until time.Time) ([]store.ObserverRate, error)
 	WatchAdverts(ctx context.Context, since time.Time) ([]store.AdvertRow, error)
 	LoadNodes(ctx context.Context) ([]store.NodeRow, error)
 }
@@ -89,7 +88,7 @@ var Rules = []Rule{
 	{"B2", "Tempête d'annonces", "Annonces en rafale d'un même nœud."},
 	{"B3", "Rafale vers une cible", "Messages en masse vers un même destinataire."},
 	{"B4", "Sauts excessifs", "Floods de 30 sauts ou plus."},
-	{"B5", "Brouillage possible", "Observateur connecté mais muet."},
+	{"B5", "Brouillage possible", "Observateurs actifs, radios sourdes."},
 	{"C1", "Nom usurpé", "Même nom, clés différentes."},
 	{"C2", "Clé clonée", "Même clé, positions incompatibles."},
 	{"C3", "Afflux de nœuds", "Nouveaux nœuds en nombre, même zone."},
@@ -262,6 +261,24 @@ func (e *Engine) node(key, role string) (NodeRef, *float64, *float64) {
 		return ref, n.Latitude, n.Longitude
 	}
 	return ref, nil, nil
+}
+
+// lastHeard is the latest sign of life of a node: its last advert or relay
+// on record, or what the resolver has heard since (paths, adverts).
+func (e *Engine) lastHeard(n store.NodeRow) time.Time {
+	t := n.LastSeen
+	if n.LastRelayed != nil && n.LastRelayed.After(t) {
+		t = *n.LastRelayed
+	}
+	if live, ok := e.r.Get(n.Key); ok {
+		if live.LastHeard.After(t) {
+			t = live.LastHeard
+		}
+		if live.LastRelayed.After(t) {
+			t = live.LastRelayed
+		}
+	}
+	return t
 }
 
 // entry resolves a path hash to a node key, "" when ambiguous or unknown.

@@ -246,39 +246,6 @@ GROUP BY 1`, since)
 	return out, rows.Err()
 }
 
-// ObserverRate is an observer's receptions per hour over a window.
-type ObserverRate struct {
-	Observer string
-	PerHour  float64
-}
-
-// WatchObserverRates is each observer's average receptions per hour between
-// since and until.
-func (p *Postgres) WatchObserverRates(ctx context.Context, since, until time.Time) ([]ObserverRate, error) {
-	rows, err := p.pool.Query(ctx, `
-SELECT observer_key, count(*) / GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - $1::timestamptz)) / 3600, 1)
-FROM observations
-WHERE time >= $1 AND time < $2 AND observer_key IS NOT NULL
-GROUP BY 1`, since, until)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ObserverRate
-	for rows.Next() {
-		var (
-			r   ObserverRate
-			obs []byte
-		)
-		if err := rows.Scan(&obs, &r.PerHour); err != nil {
-			return nil, err
-		}
-		r.Observer = hexUpper(obs)
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 // AdvertRow is one row of the advert history.
 type AdvertRow struct {
 	At          time.Time

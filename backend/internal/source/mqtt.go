@@ -172,6 +172,9 @@ func (s *MQTTSource) handle(ctx context.Context, pub *paho.Publish, out chan<- O
 		}
 		return
 	}
+	if obs.Status != nil {
+		obs.Status.Retained = pub.Retain
+	}
 	s.received.Add(1)
 	s.mu.Lock()
 	s.lastMsgAt = time.Now().UTC()

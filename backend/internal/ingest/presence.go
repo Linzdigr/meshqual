@@ -14,6 +14,14 @@ type ObserverState struct {
 	Online     bool
 	// LastPacket: the last packet it published.
 	LastPacket time.Time
+
+	// Its radio's reception counter, from status messages that carry one:
+	// the latest value, when it last moved, and where counting began (for
+	// its usual rate). Zero times until a status brings one.
+	Rx          int64
+	RxChangedAt time.Time
+	RxStart     int64
+	RxSince     time.Time
 }
 
 // Presence tracks observers' status messages and packets, so a zone gone
@@ -36,17 +44,38 @@ func (p *Presence) get(key string) *ObserverState {
 	return st
 }
 
-// Status records a status message.
-func (p *Presence) Status(key string, online bool, at time.Time) {
+// Status records a live status message (not the broker's retained copy),
+// with the radio's reception counter when it has one.
+func (p *Presence) Status(key string, online bool, at time.Time, rx *int64) {
 	if key == "" {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := p.get(key)
-	if at.After(st.LastStatus) {
-		st.LastStatus, st.Online = at, online
+	if !at.After(st.LastStatus) {
+		return
 	}
+	st.LastStatus, st.Online = at, online
+	if rx == nil {
+		return
+	}
+	switch {
+	case st.RxSince.IsZero() || *rx < st.Rx: // first reading, or a reboot
+		st.Rx, st.RxStart, st.RxSince, st.RxChangedAt = *rx, *rx, at, at
+	case *rx > st.Rx:
+		st.Rx, st.RxChangedAt = *rx, at
+	}
+}
+
+// RxPerHour is the radio's usual reception rate, from the first counter
+// reading to its last move; 0 with under 30 min of history.
+func (st ObserverState) RxPerHour() float64 {
+	span := st.RxChangedAt.Sub(st.RxSince)
+	if span < 30*time.Minute {
+		return 0
+	}
+	return float64(st.Rx-st.RxStart) / span.Hours()
 }
 
 // Packet records a packet the observer published.

@@ -79,6 +79,8 @@ const LAYER_WATCH_HALO = 'watch-halo'
 const LAYER_WATCH_LINES = 'watch-lines'
 const LAYER_WATCH_RING = 'watch-ring'
 const LAYER_WATCH_ICON = 'watch-icon'
+/** The nodes of the selected alert, ringed in the reticle red over their grey outline. */
+const LAYER_WATCH_NODES = 'watch-nodes'
 const WATCH_ICON = 'watch-reticle'
 /** Below this zoom an alert is a screen-size reticle, above it a frame on its zone. */
 const WATCH_FRAME_ZOOM = 7
@@ -963,6 +965,18 @@ function dataLayers(dark: boolean, thresholds: readonly number[], palette: SnrPa
       },
     },
     {
+      id: LAYER_WATCH_NODES,
+      type: 'circle' as const,
+      source: NODES_SOURCE,
+      filter: ['in', ['get', 'key'], ['literal', []]] as ExpressionSpecification,
+      paint: {
+        'circle-radius': NODE_RADIUS,
+        'circle-color': 'rgba(0, 0, 0, 0)',
+        'circle-stroke-width': 3,
+        'circle-stroke-color': watchColor(dark),
+      },
+    },
+    {
       id: LAYER_WATCH_ICON,
       type: 'symbol' as const,
       source: WATCH_SOURCE,
@@ -1740,6 +1754,7 @@ export function useMapLibre(opts: UseMapOptions) {
   function retheme() {
     if (!map || !ready) return
     for (const id of [
+      LAYER_WATCH_NODES,
       LAYER_WATCH_ICON,
       LAYER_WATCH_RING,
       LAYER_WATCH_LINES,
@@ -1784,6 +1799,7 @@ export function useMapLibre(opts: UseMapOptions) {
     applyView()
     applyBridge() // also re-applies the focus
     hoverLink(hoverId)
+    setAlertNodes(alertNodes)
     updateFocusLabels()
     setTraceLabels(traceHops) // colours follow the theme
     syncActive()
@@ -1961,6 +1977,15 @@ export function useMapLibre(opts: UseMapOptions) {
     src.setData({ type: 'FeatureCollection', features } as never)
   }
 
+  let alertNodes: string[] = []
+
+  /** Rings the nodes of the selected alert in red; [] clears them. */
+  function setAlertNodes(keys: string[]) {
+    alertNodes = keys
+    if (!map || !map.getLayer(LAYER_WATCH_NODES)) return
+    map.setFilter(LAYER_WATCH_NODES, ['in', ['get', 'key'], ['literal', keys]])
+  }
+
   /** ATTACK_MONITOR reticles (map/reticle); an empty collection clears them. */
   function setAlerts(fc: { type: 'FeatureCollection'; features: unknown[] }) {
     const src = map?.getSource(WATCH_SOURCE) as maplibregl.GeoJSONSource | undefined
@@ -2030,6 +2055,7 @@ export function useMapLibre(opts: UseMapOptions) {
     animateHops,
     setPacketPath,
     setAlerts,
+    setAlertNodes,
     setTracePath,
     setTraceLabels,
     setTraceFocus,
