@@ -142,7 +142,7 @@ func Default() Config {
 		LosAntennaM:          10,
 		MinDirectionSamples:  3,
 		AsymmetryThresholdDb: 6,
-		BusyMinHours:         12,
+		BusyMinHours:         20,
 		BusyMinSamples:       24,
 		PushInterval:         Duration(2 * time.Second),
 		FlushInterval:        Duration(2 * time.Second),

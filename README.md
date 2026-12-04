@@ -156,7 +156,7 @@ can show unbalanced links only ("déséquilibré"): both directions measured,
 medians at least `asymmetryThresholdDb` (default 6 dB) apart. The **Fonctionnel** view keeps the links
 measured both ways whose weaker direction is at least -5 dB, and the busy
 ones, measured or not: heard in at least `busyMinHours` of the last 24 clock
-hours (default 12) with at least `busyMinSamples` samples (default 24). A route
+hours (default 20) with at least `busyMinSamples` samples (default 24). A route
 the mesh uses every hour works, whatever its SNR says or does not say; busy
 topology links stay dashed. relayd keeps each link's samples per clock hour and
 restores them from `link_samples` at start-up.

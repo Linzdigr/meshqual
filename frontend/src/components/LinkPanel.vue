@@ -400,6 +400,7 @@ const tiles = computed(() => {
           :thresholds="thresholds"
           :a-name="link.aName || link.aKey.slice(0, 6)"
           :b-name="link.bName || link.bKey.slice(0, 6)"
+          :retention-days="retentionDays"
         />
       </section>
 

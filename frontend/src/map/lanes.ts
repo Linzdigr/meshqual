@@ -40,7 +40,7 @@ export interface BusyRule {
   /** Samples in those hours. */
   minSamples: number
 }
-export const DEFAULT_BUSY: BusyRule = { minHours: 12, minSamples: 24 }
+export const DEFAULT_BUSY: BusyRule = { minHours: 20, minSamples: 24 }
 
 /**
  * Busy: heard most hours of the last day, often enough. Recurring traffic

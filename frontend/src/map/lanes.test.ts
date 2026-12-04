@@ -70,13 +70,14 @@ describe('isFunctional', () => {
   })
 
   it('keeps a link heard most hours of the day, SNR or not', () => {
-    const busy = { minHours: 12, minSamples: 24 }
+    const busy = { minHours: 20, minSamples: 24 }
     const topo = (activeHours: number, samples24h: number) => link({ kind: 'topology', activeHours, samples24h }).properties
-    expect(isFunctional(topo(12, 24), T, busy)).toBe(true)
+    expect(isFunctional(topo(20, 24), T, busy)).toBe(true)
+    expect(isBusy(topo(19, 200), busy)).toBe(false)
     // A burst: many samples, few hours.
     expect(isBusy(topo(3, 500), busy)).toBe(false)
     // Regular but thin.
-    expect(isBusy(topo(20, 20), busy)).toBe(false)
+    expect(isBusy(topo(22, 20), busy)).toBe(false)
     // A weak measured link the mesh uses every hour works all the same.
     expect(isFunctional(link({ snrBasis: 'both', snrQuality: -11, activeHours: 24, samples24h: 300 }).properties, T, busy)).toBe(true)
   })
