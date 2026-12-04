@@ -1,36 +1,49 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import type { Alert } from "@/api/types";
-import { SEVERITY_LABEL } from "@/map/reticle";
-import { useWatchStore } from "@/stores/watch";
-import { formatDuration, secondsSince } from "@/utils/duration";
+import { computed } from 'vue'
+import type { Alert } from '@/api/types'
+import { SEVERITY_LABEL } from '@/map/reticle'
+import { useWatchStore } from '@/stores/watch'
+import { useMeshStore } from '@/stores/mesh'
+import { formatDuration, secondsSince } from '@/utils/duration'
 
 const emit = defineEmits<{
-  close: [];
-  frame: [Alert];
-  node: [string];
-  packet: [string];
-}>();
+  close: []
+  frame: [Alert]
+  node: [string]
+  packet: [string]
+}>()
 
-const watch = useWatchStore();
+const watch = useWatchStore()
+const mesh = useMeshStore()
 
-const rules = computed(() => watch.data?.rules ?? []);
+/** Alerts whose zone touches the map view, then the others. */
+const split = computed(() => {
+  const b = mesh.bbox
+  const inView = (a: Alert) =>
+    !!b && a.zone.maxLat >= b.minLat && a.zone.minLat <= b.maxLat && a.zone.maxLon >= b.minLng && a.zone.minLon <= b.maxLng
+  return {
+    here: watch.alerts.filter(inView),
+    elsewhere: watch.alerts.filter((a) => !inView(a)),
+  }
+})
+
+const rules = computed(() => watch.data?.rules ?? [])
 const ruleWhat = computed(() => {
-  const r = rules.value.find((x) => x.id === watch.selectedAlert?.rule);
-  return r?.what ?? "";
-});
-const ago = (at?: string) => (at ? formatDuration(secondsSince(at)) : "—");
+  const r = rules.value.find((x) => x.id === watch.selectedAlert?.rule)
+  return r?.what ?? ''
+})
+const ago = (at?: string) => (at ? formatDuration(secondsSince(at)) : '—')
 const clock = (at: string) =>
-  new Date(at).toLocaleString("fr-FR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  new Date(at).toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 
 function open(a: Alert) {
-  watch.selected = a.id;
-  emit("frame", a);
+  watch.selected = a.id
+  emit('frame', a)
 }
 </script>
 
@@ -38,30 +51,16 @@ function open(a: Alert) {
   <aside class="panel" aria-label="ATTACK_MONITOR">
     <header>
       <h2 class="mono">ATTACK_MONITOR</h2>
-      <button
-        type="button"
-        class="x"
-        aria-label="Quitter"
-        title="Quitter"
-        @click="emit('close')"
-      >
-        ✕
-      </button>
+      <button type="button" class="x" aria-label="Quitter" title="Quitter" @click="emit('close')">✕</button>
     </header>
 
     <p v-if="watch.error" class="muted">{{ watch.error }}</p>
-    <p v-else-if="!watch.data" class="muted">
-      <i class="pi pi-spin pi-spinner" aria-hidden="true" /> Analyse…
-    </p>
-    <p v-else-if="!watch.data.enabled" class="muted">
-      Base de données requise.
-    </p>
+    <p v-else-if="!watch.data" class="muted"><i class="pi pi-spin pi-spinner" aria-hidden="true" /> Analyse…</p>
+    <p v-else-if="!watch.data.enabled" class="muted">Base de données requise.</p>
 
     <!-- Detail -->
     <template v-else-if="watch.selectedAlert">
-      <button type="button" class="back" @click="watch.selected = null">
-        ‹ Alertes
-      </button>
+      <button type="button" class="back" @click="watch.selected = null">‹ Alertes</button>
       <div class="title">
         <span class="rule mono">{{ watch.selectedAlert.rule }}</span>
         <h3>{{ watch.selectedAlert.title }}</h3>
@@ -96,12 +95,7 @@ function open(a: Alert) {
         <h4>Paquets</h4>
         <ul class="packets">
           <li v-for="p in watch.selectedAlert.packets" :key="p">
-            <button
-              type="button"
-              class="mono"
-              title="Chemin du paquet"
-              @click="emit('packet', p)"
-            >
+            <button type="button" class="mono" title="Chemin du paquet" @click="emit('packet', p)">
               {{ p }}
             </button>
           </li>
@@ -109,13 +103,7 @@ function open(a: Alert) {
       </template>
 
       <div class="actions">
-        <button
-          type="button"
-          class="frame"
-          @click="emit('frame', watch.selectedAlert)"
-        >
-          Cadrer
-        </button>
+        <button type="button" class="frame" @click="emit('frame', watch.selectedAlert)">Cadrer</button>
       </div>
       <p class="note">Anomalie, pas une preuve.</p>
     </template>
@@ -123,38 +111,39 @@ function open(a: Alert) {
     <!-- List -->
     <template v-else>
       <p class="muted mono">
-        {{ watch.alerts.length }} alerte{{
-          watch.alerts.length > 1 ? "s" : ""
-        }}
+        {{ watch.alerts.length }} alerte{{ watch.alerts.length > 1 ? 's' : '' }}
         · éval. il y a
         {{ ago(watch.data.evaluatedAt) }}
       </p>
-      <ul v-if="watch.alerts.length" class="alerts">
-        <li v-for="a in watch.alerts" :key="a.id">
-          <button
-            type="button"
-            :class="{ hovered: watch.hovered?.id === a.id }"
-            @click="open(a)"
-            @mouseenter="watch.hovered = { id: a.id, x: -1, y: -1 }"
-            @mouseleave="watch.hovered = null"
-          >
-            <span
-              class="dot"
-              :class="`s${a.severity}`"
-              :title="SEVERITY_LABEL[a.severity]"
-            />
-            <span class="body">
-              <span class="t">{{ a.title }}</span>
-              <span class="s">{{ a.summary }}</span>
-            </span>
-            <span class="age mono">{{ ago(a.lastSeen) }}</span>
-          </button>
-        </li>
-      </ul>
+      <template v-if="watch.alerts.length">
+        <section v-for="g in [
+            { key: 'here', label: 'Dans la vue', list: split.here },
+            { key: 'elsewhere', label: 'Ailleurs', list: split.elsewhere },
+          ]" :key="g.key" class="group">
+          <h4>{{ g.label }} <span class="mono n">{{ g.list.length }}</span></h4>
+          <ul v-if="g.list.length" class="alerts">
+            <li v-for="a in g.list" :key="a.id">
+              <button
+                type="button"
+                :class="{ hovered: watch.hovered?.id === a.id }"
+                @click="open(a)"
+                @mouseenter="watch.hovered = { id: a.id, x: -1, y: -1 }"
+                @mouseleave="watch.hovered = null"
+              >
+                <span class="dot" :class="`s${a.severity}`" :title="SEVERITY_LABEL[a.severity]" />
+                <span class="body">
+                  <span class="t">{{ a.title }}</span>
+                  <span class="s">{{ a.summary }}</span>
+                </span>
+                <span class="age mono">{{ ago(a.lastSeen) }}</span>
+              </button>
+            </li>
+          </ul>
+          <p v-else class="empty">—</p>
+        </section>
+      </template>
       <p v-else class="calm">Aucune alerte.</p>
-      <p v-if="watch.data.error" class="muted">
-        Règles en échec : {{ watch.data.error }}
-      </p>
+      <p v-if="watch.data.error" class="muted">Règles en échec : {{ watch.data.error }}</p>
 
       <details class="catalog">
         <summary>Règles ({{ rules.length }})</summary>
@@ -400,6 +389,23 @@ ul {
 .age {
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.group h4 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 8px 0 2px;
+}
+
+.group .n {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.empty {
+  margin: 2px 0 4px;
+  color: var(--text-muted);
 }
 
 .catalog {
