@@ -269,6 +269,16 @@ func (r *Resolver) MarkRelay(key string, at time.Time) {
 	}
 }
 
+// AdvertTimestamp is the timestamp of the node's last advert taken, 0 if none.
+func (r *Resolver) AdvertTimestamp(key string) uint32 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if n := r.nodes[strings.ToUpper(key)]; n != nil {
+		return n.advertTS
+	}
+	return 0
+}
+
 // NoteClock times a node's advert against our clock: ts is the advert's
 // timestamp, now when it reached relayd. Only the first reception of each
 // advert counts; the others came the long way round. Returns the offset and

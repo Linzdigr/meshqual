@@ -48,7 +48,10 @@ type ObservationRow struct {
 	WireHash    string
 	PacketHash  string
 	OriginKey   string
-	FrameLen    int
+	PayloadHead []byte
+	// TransportCode: a scoped flood's first transport code; nil otherwise.
+	TransportCode *int
+	FrameLen      int
 }
 
 // Bucket is one point of a link's SNR history.
@@ -72,6 +75,7 @@ type Store interface {
 	MarkRelayed(ctx context.Context, at map[string]time.Time) error
 	LoadNodes(ctx context.Context) ([]NodeRow, error)
 	WriteObservations(ctx context.Context, rows []ObservationRow) error
+	WriteAdverts(ctx context.Context, adverts []ingest.AdvertEvent) error
 	// PacketReceptions returns the receptions of one packet (its firmware
 	// hash) since `since`, oldest first, at most limit.
 	PacketReceptions(ctx context.Context, packetHash string, since time.Time, limit int) ([]ObservationRow, error)
@@ -94,6 +98,7 @@ func (Noop) UpsertNodes(context.Context, []NodeRow) error              { return 
 func (Noop) MarkRelayed(context.Context, map[string]time.Time) error   { return nil }
 func (Noop) LoadNodes(context.Context) ([]NodeRow, error)              { return nil, nil }
 func (Noop) WriteObservations(context.Context, []ObservationRow) error { return nil }
+func (Noop) WriteAdverts(context.Context, []ingest.AdvertEvent) error  { return nil }
 func (Noop) PacketReceptions(context.Context, string, time.Time, int) ([]ObservationRow, error) {
 	return nil, nil
 }

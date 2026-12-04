@@ -21,6 +21,7 @@ import (
 	"github.com/yvanferez/meshqual/backend/internal/meshcore"
 	"github.com/yvanferez/meshqual/backend/internal/source"
 	"github.com/yvanferez/meshqual/backend/internal/store"
+	"github.com/yvanferez/meshqual/backend/internal/watch"
 )
 
 // version is overridden at build time: -ldflags "-X main.version=$(git describe)".
@@ -172,7 +173,15 @@ func run(cfg config.Config, log *slog.Logger) error {
 		pipeline.Run(ctx, obs)
 	}()
 
+	// The attack monitor reads the reception archive: a database is needed.
+	var monitor *watch.Engine
+	if pg, ok := st.(*store.Postgres); ok {
+		monitor = watch.NewEngine(pg, resolver, pipeline.Presence, log)
+		go monitor.Run(ctx, 3*time.Minute)
+	}
+
 	handler := api.New(api.Deps{
+		Watch:    monitor,
 		Resolver: resolver, Aggregator: aggregator, Pipeline: pipeline,
 		Store: st, Hub: events, Sources: sources, Log: log,
 		CORSOrigins: cfg.CORSOrigins, PushInterval: cfg.PushInterval.D(),

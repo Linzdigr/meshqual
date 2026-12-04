@@ -40,12 +40,23 @@ func TestParseObservationAcceptsStringAndNumericFields(t *testing.T) {
 
 func TestParseObservationSkipsNonPacketTopics(t *testing.T) {
 	now := time.Now().UTC()
-	for _, topic := range []string{
-		"meshcore/ANE/ABCD/status",
-		"meshcore/ANE/ABCD/debug",
+	if _, err := parseObservation("s1", "meshcore/ANE/ABCD/debug", []byte(`{"type":"PACKET","raw":"1400"}`), now); err == nil {
+		t.Error("debug topic accepted, want skipped")
+	}
+}
+
+// A status message says the observer is connected, or leaving (its last will).
+func TestParseObservationReadsStatus(t *testing.T) {
+	now := time.Now().UTC()
+	for body, online := range map[string]bool{
+		`{"status":"online","origin":"x"}`: true,
+		`{"status":"offline"}`:             false,
+		`offline`:                          false,
+		`{}`:                               true,
 	} {
-		if _, err := parseObservation("s1", topic, []byte(`{"type":"PACKET","raw":"1400"}`), now); err == nil {
-			t.Errorf("%s: accepted, want skipped", topic)
+		obs, err := parseObservation("s1", "meshcore/ANE/abcd/status", []byte(body), now)
+		if err != nil || obs.Status == nil || obs.Status.Online != online || obs.ObserverKey != "ABCD" {
+			t.Errorf("%s: %+v %v, want online=%v", body, obs.Status, err, online)
 		}
 	}
 }

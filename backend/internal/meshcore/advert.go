@@ -1,6 +1,7 @@
 package meshcore
 
 import (
+	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -53,9 +54,11 @@ func AdvTypeName(t uint8) string {
 // [feat1 uint16 LE] | [feat2 uint16 LE] | [name], each gated by its flag mask.
 // Lat/lon are scaled by 1e6.
 type Advert struct {
-	PublicKey []byte   `json:"publicKey"`
-	Timestamp uint32   `json:"timestamp"`
-	Signature []byte   `json:"-"`
+	PublicKey []byte `json:"publicKey"`
+	Timestamp uint32 `json:"timestamp"`
+	Signature []byte `json:"-"`
+	// AppData is the raw signed appdata (flags, position, name...).
+	AppData   []byte   `json:"-"`
 	NodeType  uint8    `json:"nodeType"`
 	Latitude  *float64 `json:"latitude"`
 	Longitude *float64 `json:"longitude"`
@@ -72,11 +75,23 @@ func (a *Advert) PublicKeyHex() string {
 // Hash returns the n-byte path hash this node answers to.
 func (a *Advert) Hash(n int) Hash { return NewHash(a.PublicKey[:min(n, len(a.PublicKey))]) }
 
-// DecodeAdvert decodes an ADVERT payload.
-//
-// The signature is carried but not verified here: verification needs Ed25519 over
-// the exact signed region, which belongs in a separate step so an unverified
-// advert can still be stored and flagged rather than silently dropped.
+// Verify checks the Ed25519 signature the way Mesh::onRecvPacket does, over
+// pub_key | timestamp | appdata. Nodes drop an advert that fails it and never
+// relay it, so one that reaches an observer was forged, or corrupted on the
+// way: it must not touch the node table.
+func (a *Advert) Verify() bool {
+	if len(a.PublicKey) != PubKeySize || len(a.Signature) != SignatureSize {
+		return false
+	}
+	msg := make([]byte, 0, PubKeySize+4+len(a.AppData))
+	msg = append(msg, a.PublicKey...)
+	msg = binary.LittleEndian.AppendUint32(msg, a.Timestamp)
+	msg = append(msg, a.AppData...)
+	return ed25519.Verify(ed25519.PublicKey(a.PublicKey), msg, a.Signature)
+}
+
+// DecodeAdvert decodes an ADVERT payload. The signature is not checked here
+// (Verify), so a forged advert can still be counted and flagged.
 func (p *Packet) DecodeAdvert() (*Advert, error) {
 	if p.PayloadType() != PayloadAdvert {
 		return nil, fmt.Errorf("meshcore: not an ADVERT (type=%s)", PayloadName(p.PayloadType()))
@@ -92,6 +107,7 @@ func (p *Packet) DecodeAdvert() (*Advert, error) {
 	}
 
 	app := p.Payload[fixed:]
+	a.AppData = append([]byte(nil), app...)
 	if len(app) == 0 {
 		return a, nil
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/yvanferez/meshqual/backend/internal/source"
 	"github.com/yvanferez/meshqual/backend/internal/store"
 	"github.com/yvanferez/meshqual/backend/internal/topo"
+	"github.com/yvanferez/meshqual/backend/internal/watch"
 )
 
 // Deps is what the handlers need.
@@ -50,6 +51,8 @@ type Deps struct {
 	BusyMinSamples int
 	// SubmitToken enables POST /api/measurements for browsers that hold it.
 	SubmitToken string
+	// Watch is the attack monitor behind /api/alerts; nil without a database.
+	Watch *watch.Engine
 	// Elevation profiles for the line-of-sight check; nil disables it.
 	Profiles  Profiler
 	LosParams los.Params
@@ -90,6 +93,7 @@ func New(d Deps) *Server {
 	s.mux.HandleFunc("GET /api/links/{a}/{b}/history", s.history)
 	s.mux.HandleFunc("GET /api/links/{a}/{b}/profile", s.profile)
 	s.mux.HandleFunc("GET /api/packets/{hash}", s.packet)
+	s.mux.HandleFunc("GET /api/alerts", s.alerts)
 	s.mux.HandleFunc("GET /api/stream", s.stream)
 	s.mux.HandleFunc("POST /api/measurements", s.measurements)
 	return s

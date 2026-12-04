@@ -24,10 +24,15 @@ func (a Sink) WriteReceptions(ctx context.Context, recs []ingest.Reception) erro
 			At: r.At, SourceID: r.SourceID, ObserverKey: r.ObserverKey, Region: r.Region,
 			RouteType: r.RouteType, PayloadType: r.PayloadType, HopCount: r.HopCount, HashSize: r.HashSize,
 			Path: r.Path, SNR: r.SNR, RSSI: r.RSSI, WireHash: r.WireHash, PacketHash: r.PacketHash,
-			OriginKey: r.OriginKey, FrameLen: r.FrameLen,
+			OriginKey: r.OriginKey, PayloadHead: r.PayloadHead, TransportCode: r.TransportCode, FrameLen: r.FrameLen,
 		}
 	}
 	return a.S.WriteObservations(ctx, rows)
+}
+
+// WriteAdverts appends to the advert history.
+func (a Sink) WriteAdverts(ctx context.Context, adverts []ingest.AdvertEvent) error {
+	return a.S.WriteAdverts(ctx, adverts)
 }
 
 // MarkRelayed persists when nodes were last seen relaying.

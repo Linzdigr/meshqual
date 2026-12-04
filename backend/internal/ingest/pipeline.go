@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/hex"
 	"log/slog"
 	"strings"
 	"sync"
@@ -22,6 +23,8 @@ type Sink interface {
 	MarkRelayed(ctx context.Context, at map[string]time.Time) error
 	// WriteReceptions archives every reception, for /api/packets/{hash}.
 	WriteReceptions(ctx context.Context, rows []Reception) error
+	// WriteAdverts appends to the advert history.
+	WriteAdverts(ctx context.Context, adverts []AdvertEvent) error
 }
 
 // Reception is one observer's copy of a packet, archived as received.
@@ -40,9 +43,32 @@ type Reception struct {
 	RSSI       *int
 	WireHash   string
 	PacketHash string
-	// OriginKey is the sender when the packet names it in full (an advert).
+	// OriginKey is the sender when the packet names it in full: an advert,
+	// or an anonymous request (its sender's key travels in clear).
 	OriginKey string
-	FrameLen  int
+	// PayloadHead is the payload's cleartext header (payloadHead).
+	PayloadHead []byte
+	// TransportCode is a scoped flood's first transport code (its region).
+	TransportCode *int
+	FrameLen      int
+}
+
+// payloadHead is the cleartext start of a payload: destination and source
+// hashes of a request, response, private message or path return; the channel
+// hash of a group message; the destination of an anonymous request. Nothing
+// encrypted.
+func payloadHead(p *meshcore.Packet) []byte {
+	n := 0
+	switch p.PayloadType() {
+	case meshcore.PayloadReq, meshcore.PayloadResponse, meshcore.PayloadTxtMsg, meshcore.PayloadPath:
+		n = 2
+	case meshcore.PayloadGrpTxt, meshcore.PayloadGrpData, meshcore.PayloadAnonReq:
+		n = 1
+	}
+	if n == 0 || len(p.Payload) < n {
+		return nil
+	}
+	return append([]byte(nil), p.Payload[:n]...)
 }
 
 // receptionOf archives a decoded observation.
@@ -54,8 +80,18 @@ func receptionOf(obs source.Observation, d *Decoded) Reception {
 		SNR: obs.SNR, RSSI: obs.RSSI, WireHash: d.WireHash, PacketHash: d.PacketHash,
 		FrameLen: len(obs.Raw),
 	}
-	if d.Advert != nil {
+	switch {
+	case d.Advert != nil:
 		r.OriginKey = d.Advert.PublicKeyHex()
+	case d.AdvertEvent != nil: // forged: the key it claims
+		r.OriginKey = d.AdvertEvent.Key
+	case d.Packet.PayloadType() == meshcore.PayloadAnonReq && len(d.Packet.Payload) >= 1+meshcore.PubKeySize:
+		r.OriginKey = strings.ToUpper(hex.EncodeToString(d.Packet.Payload[1 : 1+meshcore.PubKeySize]))
+	}
+	r.PayloadHead = payloadHead(d.Packet)
+	if d.Packet.HasTransportCodes() {
+		c := int(d.Packet.TransportCodes[0])
+		r.TransportCode = &c
 	}
 	return r
 }
@@ -121,6 +157,8 @@ type PipelineOptions struct {
 type Pipeline struct {
 	Resolver   *Resolver
 	Aggregator *Aggregator
+	// Presence: observers' status messages and last packets.
+	Presence *Presence
 
 	sink Sink
 	hub  *hub.Hub
@@ -130,12 +168,14 @@ type Pipeline struct {
 	decoded   atomic.Uint64
 	decodeErr atomic.Uint64
 	dupes     atomic.Uint64
+	forged    atomic.Uint64
 	written   atomic.Uint64
 	writeErr  atomic.Uint64
 
 	mu        sync.Mutex
 	sampleBuf []Sample
 	recBuf    []Reception
+	advBuf    []AdvertEvent
 	nodeBuf   map[string]NodeUpsert
 
 	traces *TraceDedup
@@ -158,7 +198,7 @@ func NewPipeline(r *Resolver, a *Aggregator, sink Sink, h *hub.Hub, opt Pipeline
 		opt.EvictInterval = time.Minute
 	}
 	return &Pipeline{
-		Resolver: r, Aggregator: a, sink: sink, hub: h, opt: opt, log: log,
+		Resolver: r, Aggregator: a, Presence: NewPresence(), sink: sink, hub: h, opt: opt, log: log,
 		nodeBuf: make(map[string]NodeUpsert),
 		traces:  NewTraceDedup(15 * time.Minute),
 		obs:     NewObsDedup(time.Minute),
@@ -199,15 +239,17 @@ type Stats struct {
 	Decoded      uint64 `json:"decoded"`
 	DecodeErrors uint64 `json:"decodeErrors"`
 	// Duplicates are observations delivered twice (two brokers bridged), dropped.
-	Duplicates  uint64 `json:"duplicates"`
-	Written     uint64 `json:"written"`
-	WriteErrors uint64 `json:"writeErrors"`
+	Duplicates uint64 `json:"duplicates"`
+	// ForgedAdverts are adverts whose signature failed, ignored.
+	ForgedAdverts uint64 `json:"forgedAdverts"`
+	Written       uint64 `json:"written"`
+	WriteErrors   uint64 `json:"writeErrors"`
 }
 
 // Stats returns the counters.
 func (p *Pipeline) Stats() Stats {
 	return Stats{
-		Decoded: p.decoded.Load(), DecodeErrors: p.decodeErr.Load(), Duplicates: p.dupes.Load(),
+		Decoded: p.decoded.Load(), DecodeErrors: p.decodeErr.Load(), Duplicates: p.dupes.Load(), ForgedAdverts: p.forged.Load(),
 		Written: p.written.Load(), WriteErrors: p.writeErr.Load(),
 	}
 }
@@ -254,10 +296,18 @@ func (p *Pipeline) handle(obs source.Observation) {
 		p.dupes.Add(1)
 		return
 	}
+	if obs.Status != nil {
+		p.Presence.Status(obs.ObserverKey, obs.Status.Online, obs.ReceivedAt)
+		return
+	}
 	d, err := Decode(obs, p.Resolver)
 	if err != nil {
 		p.decodeErr.Add(1)
 		return
+	}
+	p.Presence.Packet(obs.ObserverKey, obs.ReceivedAt)
+	if d.Forged {
+		p.forged.Add(1)
 	}
 	p.decoded.Add(1)
 	// An observer hears a trace at each retransmission, each carrying the
@@ -296,6 +346,9 @@ func (p *Pipeline) handle(obs source.Observation) {
 	p.mu.Lock()
 	p.sampleBuf = append(p.sampleBuf, d.Samples...)
 	p.recBuf = append(p.recBuf, receptionOf(obs, d))
+	if d.AdvertEvent != nil {
+		p.advBuf = append(p.advBuf, *d.AdvertEvent)
+	}
 	if d.Advert != nil {
 		ts := int64(d.Advert.Timestamp)
 		k := d.Advert.PublicKeyHex()
@@ -346,6 +399,8 @@ func (p *Pipeline) flush(ctx context.Context) {
 	p.sampleBuf = nil
 	recs := p.recBuf
 	p.recBuf = nil
+	advs := p.advBuf
+	p.advBuf = nil
 	nodes := make([]NodeUpsert, 0, len(p.nodeBuf))
 	for _, n := range p.nodeBuf {
 		nodes = append(nodes, n)
@@ -353,7 +408,7 @@ func (p *Pipeline) flush(ctx context.Context) {
 	p.nodeBuf = make(map[string]NodeUpsert)
 	p.mu.Unlock()
 
-	if len(samples) == 0 && len(nodes) == 0 && len(recs) == 0 {
+	if len(samples) == 0 && len(nodes) == 0 && len(recs) == 0 && len(advs) == 0 {
 		return
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -378,6 +433,12 @@ func (p *Pipeline) flush(ctx context.Context) {
 		if err := p.sink.MarkRelayed(writeCtx, relayed); err != nil {
 			p.writeErr.Add(1)
 			p.log.Warn("relay mark failed", "count", len(relayed), "err", err)
+		}
+	}
+	if len(advs) > 0 {
+		if err := p.sink.WriteAdverts(writeCtx, advs); err != nil {
+			p.writeErr.Add(1)
+			p.log.Warn("advert history write failed", "count", len(advs), "err", err)
 		}
 	}
 	if len(recs) > 0 {

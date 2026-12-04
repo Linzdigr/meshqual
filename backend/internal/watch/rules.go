@@ -1,0 +1,773 @@
+package watch
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/yvanferez/meshqual/backend/internal/meshcore"
+	"github.com/yvanferez/meshqual/backend/internal/store"
+)
+
+// Thresholds. Tuned to stay quiet on a healthy mesh: an alert must be worth
+// a look.
+const (
+	replayGap        = 2 * time.Minute
+	floodWindow      = 10 * time.Minute
+	floodMin         = 60
+	floodFactor      = 5.0
+	advertStormMin   = 12 // distinct adverts of one node in an hour
+	targetBurstMin   = 40 // packets to one destination in 10 min
+	longFloodHops    = 30
+	jamSilence       = 15 * time.Minute
+	jamMinPerHour    = 20.0
+	nameOverlap      = 48 * time.Hour
+	cloneSpeedKmh    = 250.0
+	cloneMinKm       = 20.0
+	influxMin        = 10
+	reboots          = 3
+	loginBurstMin    = 10
+	mappingMin       = 40
+	echoMinFloods    = 50
+	echoMaxShare     = 0.10
+	squatEstablished = 14 * 24 * time.Hour
+	squatNew         = 7 * 24 * time.Hour
+)
+
+var payloadLabel = map[uint8]string{
+	meshcore.PayloadReq: "requête", meshcore.PayloadResponse: "réponse", meshcore.PayloadTxtMsg: "message",
+	meshcore.PayloadGrpTxt: "canal", meshcore.PayloadGrpData: "données canal", meshcore.PayloadAnonReq: "connexion",
+	meshcore.PayloadPath: "chemin", meshcore.PayloadControl: "contrôle", meshcore.PayloadMultipart: "multipart",
+}
+
+func typeLabel(t uint8) string {
+	if l, ok := payloadLabel[t]; ok {
+		return l
+	}
+	return meshcore.PayloadName(t)
+}
+
+// A1: packets heard again well after their first reception. Copies of a
+// flood arrive within seconds; one minutes later was sent again. An observer
+// with a skewed clock could fake the gap, so the late copy must come from two
+// observers, or from one that also heard the first.
+func (e *Engine) replays(ctx context.Context, now time.Time) ([]Alert, error) {
+	copies, err := e.src.WatchLateCopies(ctx, now.Add(-6*time.Hour), now.Add(-time.Hour), replayGap)
+	if err != nil {
+		return nil, fmt.Errorf("A1: %w", err)
+	}
+	type group struct {
+		entry, observer string
+		packets         []string
+		types           map[uint8]bool
+		maxGap          time.Duration
+		observers       map[string]bool
+	}
+	groups := map[string]*group{}
+	for i := 0; i < len(copies); {
+		j := i
+		for j < len(copies) && copies[j].PacketHash == copies[i].PacketHash {
+			j++
+		}
+		pk := copies[i:j]
+		i = j
+		first := pk[0].At
+		early, late := map[string]bool{}, map[string]bool{}
+		var lateCopies []store.LateCopy
+		for _, c := range pk {
+			if c.At.Sub(first) > replayGap {
+				late[c.Observer] = true
+				lateCopies = append(lateCopies, c)
+			} else {
+				early[c.Observer] = true
+			}
+		}
+		confirmed := len(late) >= 2
+		for o := range late {
+			confirmed = confirmed || early[o]
+		}
+		if !confirmed || len(lateCopies) == 0 || lateCopies[len(lateCopies)-1].At.Before(now.Add(-time.Hour)) {
+			continue
+		}
+		entry, observer := "", lateCopies[0].Observer
+		for _, c := range lateCopies {
+			if k := e.entry(c.Entry); k != "" {
+				entry = k
+				break
+			}
+		}
+		id := "obs:" + observer
+		if entry != "" {
+			id = "entry:" + entry
+		}
+		g := groups[id]
+		if g == nil {
+			g = &group{entry: entry, observer: observer, types: map[uint8]bool{}, observers: map[string]bool{}}
+			groups[id] = g
+		}
+		g.packets = append(g.packets, pk[0].PacketHash)
+		g.types[pk[0].PayloadType] = true
+		g.maxGap = max(g.maxGap, lateCopies[len(lateCopies)-1].At.Sub(first))
+		for o := range late {
+			g.observers[o] = true
+		}
+	}
+	var out []Alert
+	for id, g := range groups {
+		sev := Severity(1)
+		switch n := len(g.packets); {
+		case n >= 20:
+			sev = 3
+		case n >= 5:
+			sev = 2
+		}
+		var types []string
+		for t := range g.types {
+			types = append(types, typeLabel(t))
+			// A replayed request can re-run a remote command; a path return
+			// rewrites a route.
+			if t == meshcore.PayloadReq || t == meshcore.PayloadAnonReq || t == meshcore.PayloadPath {
+				sev = max(sev, 2)
+			}
+		}
+		sort.Strings(types)
+		var z zone
+		var nodes []NodeRef
+		if g.entry != "" {
+			ref, lat, lon := e.node(g.entry, "entrée")
+			nodes = append(nodes, ref)
+			z.add(lat, lon)
+		}
+		for o := range g.observers {
+			ref, lat, lon := e.node(o, "observateur")
+			nodes = append(nodes, ref)
+			z.add(lat, lon)
+		}
+		if !z.ok() {
+			continue
+		}
+		where := short(g.observer)
+		if g.entry != "" {
+			where = e.nameOf(g.entry)
+		}
+		out = append(out, Alert{
+			ID: "A1:" + id, Rule: "A1", Severity: sev, Zone: z.box(), Nodes: nodes, Packets: firstN(g.packets, 10),
+			Summary: fmt.Sprintf("%d paquet%s · %s", len(g.packets), plural(len(g.packets)), strings.Join(types, ", ")),
+			Facts: []Fact{
+				{"Paquets", fmt.Sprint(len(g.packets))},
+				{"Écart max", minutes(g.maxGap)},
+				{"Types", strings.Join(types, ", ")},
+				{"Entrée", where},
+				{"Observateurs", fmt.Sprint(len(g.observers))},
+			},
+		})
+	}
+	return out, nil
+}
+
+// B1: an entry point (first relay of floods, or the observer of zero-hop
+// packets) suddenly carrying far more distinct packets than usual.
+func (e *Engine) floods(ctx context.Context, now time.Time) ([]Alert, error) {
+	rates, err := e.src.WatchEntryRates(ctx, now.Add(-24*time.Hour), now.Add(-floodWindow), nil)
+	if err != nil {
+		return nil, fmt.Errorf("B1: %w", err)
+	}
+	windows := float64(24*time.Hour-floodWindow) / float64(floodWindow)
+	var out []Alert
+	for _, r := range rates {
+		base := float64(r.Before) / windows
+		if r.Recent < floodMin || float64(r.Recent) < floodFactor*math.Max(base, 1) {
+			continue
+		}
+		key, role := e.entry(r.Entry), "entrée"
+		if key == "" && r.Observer != "" {
+			key, role = r.Observer, "observateur"
+		}
+		if key == "" {
+			continue
+		}
+		ref, lat, lon := e.node(key, role)
+		var z zone
+		z.add(lat, lon)
+		if !z.ok() {
+			continue
+		}
+		factor := float64(r.Recent) / math.Max(base, 1)
+		sev := Severity(2)
+		if factor >= 10 && r.Recent >= 150 {
+			sev = 3
+		}
+		out = append(out, Alert{
+			ID: "B1:" + key, Rule: "B1", Severity: sev, Zone: z.box(), Nodes: []NodeRef{ref},
+			Summary: fmt.Sprintf("%d paquets en 10 min · ×%.0f", r.Recent, factor),
+			Facts: []Fact{
+				{"10 dernières min", fmt.Sprint(r.Recent)},
+				{"Normale (10 min)", fmt.Sprintf("%.1f", base)},
+				{"Facteur", fmt.Sprintf("×%.0f", factor)},
+				{"Entrée", e.nameOf(key)},
+			},
+		})
+	}
+	return out, nil
+}
+
+// B2: one node sending adverts in a burst (boot loop, or on purpose).
+func (e *Engine) advertStorms(ctx context.Context, now time.Time) ([]Alert, error) {
+	counts, err := e.src.WatchOriginCounts(ctx, now.Add(-time.Hour), int16(meshcore.PayloadAdvert))
+	if err != nil {
+		return nil, fmt.Errorf("B2: %w", err)
+	}
+	var out []Alert
+	for _, c := range counts {
+		if c.Packets < advertStormMin {
+			continue
+		}
+		ref, lat, lon := e.node(c.Origin, "émetteur")
+		var z zone
+		z.add(lat, lon)
+		if !z.ok() {
+			continue
+		}
+		sev := Severity(2)
+		if c.Packets >= 30 {
+			sev = 3
+		}
+		out = append(out, Alert{
+			ID: "B2:" + c.Origin, Rule: "B2", Severity: sev, Zone: z.box(), Nodes: []NodeRef{ref},
+			Summary: fmt.Sprintf("%d annonces en 1 h", c.Packets),
+			Facts:   []Fact{{"Annonces (1 h)", fmt.Sprint(c.Packets)}, {"Nœud", e.nameOf(c.Origin)}},
+		})
+	}
+	return out, nil
+}
+
+// B3: requests or private messages in bulk to one destination hash.
+func (e *Engine) targetBursts(ctx context.Context, now time.Time) ([]Alert, error) {
+	counts, err := e.src.WatchDestCounts(ctx, now.Add(-10*time.Minute),
+		[]int16{int16(meshcore.PayloadReq), int16(meshcore.PayloadTxtMsg)})
+	if err != nil {
+		return nil, fmt.Errorf("B3: %w", err)
+	}
+	return e.destAlerts(counts, "B3", targetBurstMin, 100, "destinataire"), nil
+}
+
+// E1: anonymous login requests in bulk to one destination: a password being
+// guessed.
+func (e *Engine) loginBursts(ctx context.Context, now time.Time) ([]Alert, error) {
+	counts, err := e.src.WatchDestCounts(ctx, now.Add(-10*time.Minute), []int16{int16(meshcore.PayloadAnonReq)})
+	if err != nil {
+		return nil, fmt.Errorf("E1: %w", err)
+	}
+	return e.destAlerts(counts, "E1", loginBurstMin, 30, "cible"), nil
+}
+
+func (e *Engine) destAlerts(counts []store.DestCount, rule string, minN, highN int, what string) []Alert {
+	var out []Alert
+	for _, c := range counts {
+		if c.Packets < minN {
+			continue
+		}
+		var z zone
+		var nodes []NodeRef
+		for _, h := range c.Entries {
+			if k := e.entry(h); k != "" {
+				ref, lat, lon := e.node(k, "entrée")
+				nodes = append(nodes, ref)
+				z.add(lat, lon)
+			}
+		}
+		if !z.ok() {
+			continue
+		}
+		sev := Severity(2)
+		if c.Packets >= highN || (rule == "E1" && c.Senders >= 5) {
+			sev = 3
+		}
+		dest := fmt.Sprintf("%02X", c.Dest)
+		out = append(out, Alert{
+			ID: rule + ":" + dest, Rule: rule, Severity: sev, Zone: z.box(), Nodes: nodes,
+			Summary: fmt.Sprintf("%d paquets en 10 min → %s", c.Packets, dest),
+			Facts: []Fact{
+				{"Paquets (10 min)", fmt.Sprint(c.Packets)},
+				{"Hash " + what, dest},
+				{"Expéditeurs", fmt.Sprint(c.Senders)},
+			},
+		})
+	}
+	return out
+}
+
+// B4: floods heard after an abnormal number of hops (loops, flood limits off).
+func (e *Engine) longFloods(ctx context.Context, now time.Time) ([]Alert, error) {
+	floods, err := e.src.WatchLongFloods(ctx, now.Add(-30*time.Minute), longFloodHops)
+	if err != nil {
+		return nil, fmt.Errorf("B4: %w", err)
+	}
+	var out []Alert
+	for _, f := range floods {
+		if f.N < 3 {
+			continue
+		}
+		key := e.entry(f.Entry)
+		if key == "" {
+			continue
+		}
+		ref, lat, lon := e.node(key, "entrée")
+		var z zone
+		z.add(lat, lon)
+		if !z.ok() {
+			continue
+		}
+		out = append(out, Alert{
+			ID: "B4:" + key, Rule: "B4", Severity: 1, Zone: z.box(), Nodes: []NodeRef{ref},
+			Summary: fmt.Sprintf("%d floods · jusqu'à %d sauts", f.N, f.Hops),
+			Facts:   []Fact{{"Floods (30 min)", fmt.Sprint(f.N)}, {"Sauts max", fmt.Sprint(f.Hops)}, {"Entrée", e.nameOf(key)}},
+		})
+	}
+	return out, nil
+}
+
+// B5: observers still connected (status messages) but hearing nothing,
+// where they usually hear plenty. Several nearby at once: likely jamming.
+func (e *Engine) jamming(ctx context.Context, now time.Time) ([]Alert, error) {
+	if e.presence == nil {
+		return nil, nil
+	}
+	var silent []string
+	since := map[string]time.Time{}
+	for _, st := range e.presence.Snapshot() {
+		if !st.Online || now.Sub(st.LastStatus) > jamSilence || now.Sub(st.LastPacket) < jamSilence {
+			continue
+		}
+		silent = append(silent, st.Key)
+		since[st.Key] = st.LastPacket
+	}
+	if len(silent) == 0 {
+		return nil, nil
+	}
+	rates, err := e.src.WatchObserverRates(ctx, now.Add(-24*time.Hour), now.Add(-time.Hour))
+	if err != nil {
+		return nil, fmt.Errorf("B5: %w", err)
+	}
+	usual := map[string]float64{}
+	for _, r := range rates {
+		usual[r.Observer] = r.PerHour
+	}
+	type obs struct {
+		key      string
+		lat, lon *float64
+		ref      NodeRef
+	}
+	var hit []obs
+	for _, k := range silent {
+		if usual[k] < jamMinPerHour {
+			continue
+		}
+		ref, lat, lon := e.node(k, "observateur")
+		if lat == nil {
+			continue
+		}
+		hit = append(hit, obs{k, lat, lon, ref})
+	}
+	// Observers within 30 km of each other share one alert.
+	used := map[int]bool{}
+	var out []Alert
+	for i := range hit {
+		if used[i] {
+			continue
+		}
+		group := []obs{hit[i]}
+		used[i] = true
+		for j := i + 1; j < len(hit); j++ {
+			if !used[j] && distKm(*hit[i].lat, *hit[i].lon, *hit[j].lat, *hit[j].lon) <= 30 {
+				group = append(group, hit[j])
+				used[j] = true
+			}
+		}
+		var z zone
+		var nodes []NodeRef
+		var keys []string
+		for _, o := range group {
+			z.add(o.lat, o.lon)
+			nodes = append(nodes, o.ref)
+			keys = append(keys, o.key)
+		}
+		sort.Strings(keys)
+		sev := Severity(1)
+		if len(group) >= 2 {
+			sev = 3
+		}
+		quiet := now.Sub(since[group[0].key])
+		out = append(out, Alert{
+			ID: "B5:" + strings.Join(keys, ","), Rule: "B5", Severity: sev, Zone: z.box(), Nodes: nodes,
+			Summary: fmt.Sprintf("%d observateur%s muet%s · %s", len(group), plural(len(group)), plural(len(group)), minutes(quiet)),
+			Facts: []Fact{
+				{"Observateurs muets", fmt.Sprint(len(group))},
+				{"Silence", minutes(quiet)},
+				{"Débit habituel", fmt.Sprintf("%.0f /h", usual[group[0].key])},
+			},
+		})
+	}
+	return out, nil
+}
+
+// C1, C3, D1: from the node table.
+func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) {
+	nodes, err := e.src.LoadNodes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("C1/C3/D1: %w", err)
+	}
+	var out []Alert
+
+	// C1: two keys heard lately under the same name.
+	byName := map[string][]store.NodeRow{}
+	for _, n := range nodes {
+		if f := fold(n.Name); len(f) >= 4 && now.Sub(n.LastSeen) <= nameOverlap {
+			byName[f] = append(byName[f], n)
+		}
+	}
+	for f, ns := range byName {
+		if len(ns) < 2 {
+			continue
+		}
+		sort.Slice(ns, func(i, j int) bool { return ns[i].FirstSeen.Before(ns[j].FirstSeen) })
+		var z zone
+		var refs []NodeRef
+		for i, n := range ns {
+			role := "original"
+			if i > 0 {
+				role = "homonyme"
+			}
+			refs = append(refs, NodeRef{Key: n.Key, Name: n.Name, Role: role})
+			z.add(n.Latitude, n.Longitude)
+		}
+		if !z.ok() {
+			continue
+		}
+		out = append(out, Alert{
+			ID: "C1:" + f, Rule: "C1", Severity: 2, Zone: z.box(), Nodes: refs,
+			Summary: fmt.Sprintf("« %s » · %d clés", ns[0].Name, len(ns)),
+			Facts: []Fact{
+				{"Nom", ns[0].Name},
+				{"Clés", fmt.Sprint(len(ns))},
+				{"Plus récente depuis", ns[len(ns)-1].FirstSeen.UTC().Format("02/01 15:04")},
+			},
+		})
+	}
+
+	// C3: many new nodes in one cell (~25 km) within an hour.
+	cells := map[[2]int][]store.NodeRow{}
+	for _, n := range nodes {
+		if now.Sub(n.FirstSeen) <= time.Hour && n.Latitude != nil && n.Longitude != nil {
+			c := [2]int{int(math.Floor(*n.Latitude / 0.25)), int(math.Floor(*n.Longitude / 0.25))}
+			cells[c] = append(cells[c], n)
+		}
+	}
+	for c, ns := range cells {
+		if len(ns) < influxMin {
+			continue
+		}
+		var z zone
+		var refs []NodeRef
+		for _, n := range ns {
+			z.add(n.Latitude, n.Longitude)
+			refs = append(refs, NodeRef{Key: n.Key, Name: n.Name, Role: "nouveau"})
+		}
+		out = append(out, Alert{
+			ID: fmt.Sprintf("C3:%d,%d", c[0], c[1]), Rule: "C3", Severity: 2, Zone: z.box(), Nodes: firstRefs(refs, 20),
+			Summary: fmt.Sprintf("%d nouveaux nœuds en 1 h", len(ns)),
+			Facts:   []Fact{{"Nouveaux (1 h)", fmt.Sprint(len(ns))}},
+		})
+	}
+
+	// D1: a new node whose key starts like an established repeater's path
+	// hash. Two bytes or more alike is no accident (1 in 65 536); one byte is
+	// routine on a large mesh, flagged only when the newcomer sits next door.
+	var established, fresh []store.NodeRow
+	for _, n := range nodes {
+		switch {
+		case (n.NodeType == meshcore.AdvTypeRepeater || n.NodeType == meshcore.AdvTypeRoom) &&
+			now.Sub(n.FirstSeen) >= squatEstablished && now.Sub(n.LastSeen) <= 48*time.Hour:
+			established = append(established, n)
+		case now.Sub(n.FirstSeen) <= squatNew:
+			fresh = append(fresh, n)
+		}
+	}
+	for _, old := range established {
+		w := max(int(old.PathHashSize), 1)
+		for _, nw := range fresh {
+			if len(nw.Key) < 2*w || !strings.EqualFold(nw.Key[:2*w], old.Key[:2*w]) {
+				continue
+			}
+			near := old.Latitude != nil && nw.Latitude != nil &&
+				distKm(*old.Latitude, *old.Longitude, *nw.Latitude, *nw.Longitude) <= 3
+			if w < 2 && !near {
+				continue
+			}
+			sev := Severity(1)
+			if w >= 2 {
+				sev = 3
+			}
+			var z zone
+			z.add(old.Latitude, old.Longitude)
+			z.add(nw.Latitude, nw.Longitude)
+			if !z.ok() {
+				continue
+			}
+			out = append(out, Alert{
+				ID: "D1:" + nw.Key, Rule: "D1", Severity: sev, Zone: z.box(),
+				Nodes:   []NodeRef{{Key: old.Key, Name: old.Name, Role: "répéteur"}, {Key: nw.Key, Name: nw.Name, Role: "nouveau"}},
+				Summary: fmt.Sprintf("%s · préfixe %s", old.Name, old.Key[:2*w]),
+				Facts: []Fact{
+					{"Préfixe commun", old.Key[:2*w]},
+					{"Répéteur", old.Name},
+					{"Nouveau", firstNonEmpty(nw.Name, short(nw.Key))},
+					{"Apparu", nw.FirstSeen.UTC().Format("02/01 15:04")},
+				},
+			})
+		}
+	}
+	return out, nil
+}
+
+// A3, C2, D4, F2: from the advert history.
+func (e *Engine) advertRules(ctx context.Context, now time.Time) ([]Alert, error) {
+	rows, err := e.src.WatchAdverts(ctx, now.Add(-24*time.Hour))
+	if err != nil {
+		return nil, fmt.Errorf("A3/C2/D4/F2: %w", err)
+	}
+	type per struct {
+		forged, replays, resets []store.AdvertRow
+		signed                  []store.AdvertRow
+	}
+	byKey := map[string]*per{}
+	for _, a := range rows {
+		p := byKey[a.Key]
+		if p == nil {
+			p = &per{}
+			byKey[a.Key] = p
+		}
+		switch {
+		case !a.SignatureOK:
+			p.forged = append(p.forged, a)
+		case a.Replay:
+			p.replays = append(p.replays, a)
+		case a.Older:
+			p.resets = append(p.resets, a)
+		default:
+			p.signed = append(p.signed, a)
+		}
+	}
+	var out []Alert
+	for key, p := range byKey {
+		ref, lat, lon := e.node(key, "nœud visé")
+		// F2: a forged advert claiming this key.
+		if len(p.forged) > 0 {
+			var z zone
+			z.add(lat, lon)
+			nodes := []NodeRef{ref}
+			obs := map[string]bool{}
+			var names []string
+			for _, a := range p.forged {
+				z.add(a.Latitude, a.Longitude)
+				if a.Name != "" && !contains(names, a.Name) {
+					names = append(names, a.Name)
+				}
+				if a.Observer != "" && !obs[a.Observer] {
+					obs[a.Observer] = true
+					r, olat, olon := e.node(a.Observer, "observateur")
+					nodes = append(nodes, r)
+					z.add(olat, olon)
+				}
+			}
+			if z.ok() {
+				out = append(out, Alert{
+					ID: "F2:" + key, Rule: "F2", Severity: 3, Zone: z.box(), Nodes: nodes,
+					Summary: fmt.Sprintf("%d fausse%s annonce%s · %s", len(p.forged), plural(len(p.forged)), plural(len(p.forged)), e.nameOf(key)),
+					Facts: []Fact{
+						{"Annonces falsifiées", fmt.Sprint(len(p.forged))},
+						{"Clé visée", e.nameOf(key)},
+						{"Noms annoncés", firstNonEmpty(strings.Join(names, ", "), "—")},
+						{"Dernière", p.forged[len(p.forged)-1].At.UTC().Format("02/01 15:04")},
+					},
+				})
+			}
+		}
+		var z zone
+		z.add(lat, lon)
+		if !z.ok() {
+			continue
+		}
+		// A3: an old advert of this node sent again.
+		if len(p.replays) > 0 {
+			out = append(out, Alert{
+				ID: "A3:" + key, Rule: "A3", Severity: 2, Zone: z.box(), Nodes: []NodeRef{ref},
+				Summary: fmt.Sprintf("%d annonce%s rejouée%s", len(p.replays), plural(len(p.replays)), plural(len(p.replays))),
+				Facts: []Fact{
+					{"Rejeux (24 h)", fmt.Sprint(len(p.replays))},
+					{"Nœud", e.nameOf(key)},
+					{"Dernier", p.replays[len(p.replays)-1].At.UTC().Format("02/01 15:04")},
+				},
+			})
+		}
+		// D4: the clock set back again and again: reboots (a crash loop, or a
+		// node knocked over on purpose).
+		if len(p.resets) >= reboots {
+			out = append(out, Alert{
+				ID: "D4:" + key, Rule: "D4", Severity: 1, Zone: z.box(), Nodes: []NodeRef{ref},
+				Summary: fmt.Sprintf("%d redémarrages en 24 h", len(p.resets)),
+				Facts:   []Fact{{"Remises à zéro (24 h)", fmt.Sprint(len(p.resets))}, {"Nœud", e.nameOf(key)}},
+			})
+		}
+		// C2: the same key advertised from places it could not travel
+		// between in time.
+		for i := 1; i < len(p.signed); i++ {
+			a, b := p.signed[i-1], p.signed[i]
+			if a.Latitude == nil || b.Latitude == nil {
+				continue
+			}
+			d := distKm(*a.Latitude, *a.Longitude, *b.Latitude, *b.Longitude)
+			h := math.Max(b.At.Sub(a.At).Hours(), 1.0/60)
+			if d < cloneMinKm || d/h < cloneSpeedKmh {
+				continue
+			}
+			var cz zone
+			cz.add(a.Latitude, a.Longitude)
+			cz.add(b.Latitude, b.Longitude)
+			out = append(out, Alert{
+				ID: "C2:" + key, Rule: "C2", Severity: 3, Zone: cz.box(), Nodes: []NodeRef{ref},
+				Summary: fmt.Sprintf("%.0f km en %s", d, minutes(b.At.Sub(a.At))),
+				Facts: []Fact{
+					{"Distance", fmt.Sprintf("%.0f km", d)},
+					{"Intervalle", minutes(b.At.Sub(a.At))},
+					{"Vitesse impliquée", fmt.Sprintf("%.0f km/h", d/h)},
+					{"Nœud", e.nameOf(key)},
+				},
+			})
+			break
+		}
+	}
+	return out, nil
+}
+
+// E2: traces and discovery requests in bulk from one entry point.
+func (e *Engine) mapping(ctx context.Context, now time.Time) ([]Alert, error) {
+	rates, err := e.src.WatchEntryRates(ctx, now.Add(-10*time.Minute), now.Add(-10*time.Minute),
+		[]int16{int16(meshcore.PayloadTrace), int16(meshcore.PayloadControl)})
+	if err != nil {
+		return nil, fmt.Errorf("E2: %w", err)
+	}
+	var out []Alert
+	for _, r := range rates {
+		if r.Recent < mappingMin {
+			continue
+		}
+		key, role := e.entry(r.Entry), "entrée"
+		if key == "" && r.Observer != "" {
+			key, role = r.Observer, "observateur"
+		}
+		if key == "" {
+			continue
+		}
+		ref, lat, lon := e.node(key, role)
+		var z zone
+		z.add(lat, lon)
+		if !z.ok() {
+			continue
+		}
+		out = append(out, Alert{
+			ID: "E2:" + key, Rule: "E2", Severity: 1, Zone: z.box(), Nodes: []NodeRef{ref},
+			Summary: fmt.Sprintf("%d traces/découvertes en 10 min", r.Recent),
+			Facts:   []Fact{{"Paquets (10 min)", fmt.Sprint(r.Recent)}, {"Entrée", e.nameOf(key)}},
+		})
+	}
+	return out, nil
+}
+
+// F1: an observer reporting floods nobody else hears. A remote observer can
+// be alone on local traffic, but multi-hop floods reach several.
+func (e *Engine) observerEcho(ctx context.Context, now time.Time) ([]Alert, error) {
+	echo, err := e.src.WatchObserverEcho(ctx, now.Add(-6*time.Hour))
+	if err != nil {
+		return nil, fmt.Errorf("F1: %w", err)
+	}
+	var out []Alert
+	for _, o := range echo {
+		if o.Floods < echoMinFloods {
+			continue
+		}
+		share := float64(o.Corroborated) / float64(o.Floods)
+		if share >= echoMaxShare {
+			continue
+		}
+		ref, lat, lon := e.node(o.Observer, "observateur")
+		var z zone
+		z.add(lat, lon)
+		nodes := []NodeRef{ref}
+		if !z.ok() {
+			// No position: place it among the relays it claims to hear.
+			for _, h := range o.LastHops {
+				if k := e.entry(h); k != "" {
+					r, la, lo := e.node(k, "relais entendu")
+					nodes = append(nodes, r)
+					z.add(la, lo)
+				}
+			}
+		}
+		if !z.ok() {
+			continue
+		}
+		out = append(out, Alert{
+			ID: "F1:" + o.Observer, Rule: "F1", Severity: 2, Zone: z.box(), Nodes: nodes,
+			Summary: fmt.Sprintf("%.0f %% confirmé sur %d floods", share*100, o.Floods),
+			Facts: []Fact{
+				{"Floods (6 h)", fmt.Sprint(o.Floods)},
+				{"Confirmés", fmt.Sprintf("%d (%.0f %%)", o.Corroborated, share*100)},
+				{"Observateur", e.nameOf(o.Observer)},
+			},
+		})
+	}
+	return out, nil
+}
+
+func plural(n int) string {
+	if n > 1 {
+		return "s"
+	}
+	return ""
+}
+
+func firstN(s []string, n int) []string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func firstRefs(s []NodeRef, n int) []NodeRef {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

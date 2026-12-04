@@ -30,6 +30,10 @@ type Observation struct {
 
 	Raw []byte // the full radio frame
 
+	// Status is set instead of Raw for an observer's status message
+	// (meshcore/{REGION}/{PUBKEY}/status): it is online, or going offline.
+	Status *ObserverStatus
+
 	Topic string
 }
 
@@ -54,3 +58,9 @@ type Stats struct {
 
 // Reporter is implemented by sources that expose health.
 type Reporter interface{ Stats() Stats }
+
+// ObserverStatus is an observer's own status message: proof it is connected,
+// so a silent observer can be told from a silent zone.
+type ObserverStatus struct {
+	Online bool
+}

@@ -39,6 +39,8 @@ const emit = defineEmits<{
   selectNode: [string | null]
   selectSite: [string]
   hoverLinks: [string[]]
+  hoverAlert: [string | null, { x: number; y: number }]
+  selectAlert: [string]
   altitudeRange: [AltitudeRange | null]
 }>()
 
@@ -81,6 +83,8 @@ const map = useMapLibre({
   onSelectNode: (key) => emit('selectNode', key),
   onSelectSite: (id) => emit('selectSite', id),
   onHoverLinks: (ids) => emit('hoverLinks', ids),
+  onHoverAlert: (id, point) => emit('hoverAlert', id, point),
+  onSelectAlert: (id) => emit('selectAlert', id),
 })
 
 onMounted(() => map.mount())
@@ -171,6 +175,8 @@ defineExpose({
   animateHops: (hops: { from: string; to: string; snr?: number }[]) => map.animateHops(hops),
   /** Haloes one link: the node panel's hovered row, or the link under the pointer. null clears it. */
   hoverLink: (linkId: string | null) => map.hoverLink(linkId),
+  /** ATTACK_MONITOR reticles (map/reticle). */
+  setAlerts: (fc: { type: 'FeatureCollection'; features: unknown[] }) => map.setAlerts(fc),
   /** Draws the way a packet went (map/packetPath); an empty collection clears it. */
   setPacketPath: (fc: { type: 'FeatureCollection'; features: unknown[] }) => map.setPacketPath(fc),
   /** Draws the proposed sites (siting/plan sitesGeoJSON). */

@@ -12,6 +12,7 @@ import type {
   NodeProperties,
   NodeSearchHit,
   PacketTrace,
+  AlertsResponse,
   ServerConfig,
 } from './types'
 
@@ -116,6 +117,8 @@ export const api = {
   /** Nodes on the map whose name or key matches q, wherever they are. */
   searchNodes: (q: string, signal?: AbortSignal) =>
     get<{ nodes: NodeSearchHit[] }>(`/api/nodes/search?q=${encodeURIComponent(q)}`, signal),
+
+  alerts: (signal?: AbortSignal) => get<AlertsResponse>('/api/alerts', signal),
 
   packet: (hash: string, signal?: AbortSignal) =>
     get<PacketTrace>(`/api/packets/${encodeURIComponent(hash)}`, signal),

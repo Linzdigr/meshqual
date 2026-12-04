@@ -263,6 +263,40 @@ the nodes on either side. A direct reception carries the route still ahead, as
 each relay strips itself off: only its observer is drawn. Packets received
 before this archive existed cannot be found.
 
+## Attack monitor
+
+Type `ATTACK_MONITOR` in the search field (again to leave). relayd evaluates
+rules every 3 minutes over the recent receptions and adverts
+(`internal/watch`); each alert frames its zone with a green scope reticle.
+Hover: rule and severity. Click: facts, nodes, packets (open in the packet
+tracker). An alert is an anomaly, not proof: a broken node trips most rules.
+
+| Rule | Flags |
+|---|---|
+| A1 Rejeu | a packet heard again over 2 min after its first copy (two observers, or one that heard both) |
+| A3 Rejeu d'annonce | an advert timestamp already on record, sent again |
+| B1 Inondation | an entry point at 5× its usual rate, 60+ packets in 10 min |
+| B2 Tempête d'annonces | 12+ adverts of one node in an hour |
+| B3 Rafale vers une cible | 40+ requests or private messages to one destination in 10 min |
+| B4 Sauts excessifs | floods heard after 30+ hops |
+| B5 Brouillage possible | observers connected (status topic) but silent 15 min where they usually hear 20+/h |
+| C1 Nom usurpé | two keys heard lately under the same name |
+| C2 Clé clonée | one key advertised from places 250+ km/h apart |
+| C3 Afflux de nœuds | 10+ new nodes within ~25 km in an hour |
+| D1 Hash squatté | a new key on an established repeater's path hash (2+ bytes; 1 byte only within 3 km) |
+| D4 Redémarrages répétés | a node's clock set back 3+ times in a day |
+| E1 Mot de passe forcé | 10+ anonymous login requests to one destination in 10 min |
+| E2 Cartographie active | 40+ traces or discovery requests from one entry point in 10 min |
+| F1 Observateur douteux | an observer whose multi-hop floods others confirm under 10 % |
+| F2 Annonce falsifiée | an advert whose Ed25519 signature fails |
+
+Adverts are verified at ingest: a forged one moves and renames nothing, it is
+only counted (`forgedAdverts` in `/api/health`) and kept as evidence. The
+monitor needs the database. It reads `observations` (now with each payload's
+cleartext header and a scoped flood's transport code), the `adverts` history
+(010), and observers' `meshcore/+/+/status` messages, subscribed with the
+packets.
+
 ## Traces from a companion
 
 The map's **Trace** button (under the zoom controls) connects a MeshCore
@@ -306,6 +340,7 @@ Listen-only observers are left out (see below).
 | `GET /api/links/{a}/{b}/profile` | Line of sight over the IGN ground profile |
 | `POST /api/measurements` | Companion measurements from the trace panel (`Authorization: Bearer <MESHQUAL_SUBMIT_TOKEN>`) |
 | `GET /api/packets/{hash}` | Every reception of one packet in the last 7 days, hops named |
+| `GET /api/alerts` | Attack monitor: current alerts and rule catalog |
 | `GET /api/stream?link=A:B` | SSE: `links:changed`, `frame` |
 | `GET /api/config` | SNR thresholds and refresh settings |
 | `GET /api/health` | Source and pipeline status |

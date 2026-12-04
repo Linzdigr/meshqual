@@ -19,6 +19,10 @@ import { useSitingStore } from '@/stores/siting'
 import { sitesGeoJSON, type Proposal } from '@/siting/plan'
 import type { NodeSearchHit, PacketTrace } from '@/api/types'
 import PacketCard from '@/components/PacketCard.vue'
+import WatchPanel from '@/components/WatchPanel.vue'
+import { useWatchStore } from '@/stores/watch'
+import { reticleGeoJSON, SEVERITY_LABEL } from '@/map/reticle'
+import type { Alert } from '@/api/types'
 import { packetPath } from '@/map/packetPath'
 import { useTraceStore } from '@/stores/trace'
 import type { AltitudeRange } from '@/map/elevation'
@@ -369,10 +373,47 @@ function closePacket() {
 
 watch(packetDrawn, (p) => meshMap.value?.setPacketPath(p?.geojson ?? { type: 'FeatureCollection', features: [] }))
 
-// The traces, or a packet's way, have the map to themselves: nodes and links
-// they do not use fade like around a selected link (stores/trace focusPaths).
+// ATTACK_MONITOR, typed in the search field: alert zones under a reticle, the
+// rest of the map faded.
+const monitor = useWatchStore()
+function onCommand(cmd: string) {
+  if (cmd !== 'ATTACK_MONITOR') return
+  if (monitor.on) {
+    monitor.stop()
+    return
+  }
+  store.selectLink(null)
+  store.selectNode(null)
+  monitor.start()
+}
 watch(
-  () => packetDrawn.value?.routes ?? trace.focusPaths,
+  () => [monitor.on, monitor.alerts, monitor.selected, monitor.hovered?.id ?? null] as const,
+  ([on, alerts, sel, hov]) =>
+    meshMap.value?.setAlerts(on ? reticleGeoJSON(alerts, sel, hov) : { type: 'FeatureCollection', features: [] }),
+)
+function frameAlert(a: Alert) {
+  const z = a.zone
+  meshMap.value?.focusPoints(
+    [
+      [z.minLon, z.minLat],
+      [z.maxLon, z.maxLat],
+    ],
+    focusPadding(),
+  )
+}
+function onSelectAlert(id: string) {
+  store.selectLink(null)
+  store.selectNode(null)
+  monitor.selected = id
+}
+
+// The traces, a packet's way or the monitor have the map to themselves: nodes
+// and links they do not use fade like around a selected link.
+watch(
+  () =>
+    packetDrawn.value?.routes ??
+    (monitor.on ? monitor.alerts.map((a) => a.nodes.map((n) => n.key)) : null) ??
+    trace.focusPaths,
   (routes) => meshMap.value?.setTraceFocus(routes),
 )
 
@@ -444,7 +485,7 @@ watch(
       :theme-mode="mode"
       @cycle-theme="cycle"
     >
-      <NodeSearch @select="onSearchHit" @packet="onPacket" />
+      <NodeSearch @select="onSearchHit" @packet="onPacket" @command="onCommand" />
     </StatusBar>
 
     <main ref="mainEl">
@@ -473,6 +514,8 @@ watch(
         @select-node="onSelectNode"
         @select-site="(id) => (siting.selected = id)"
         @hover-links="onMapHoverLinks"
+        @hover-alert="(id, p) => monitor.on && (monitor.hovered = id ? { id, x: p.x, y: p.y } : null)"
+        @select-alert="onSelectAlert"
         @altitude-range="(r) => (altitudeRange = r)"
       />
 
@@ -563,6 +606,27 @@ watch(
           @set-antenna="store.setAntenna"
         />
       </div>
+      <div v-else-if="monitor.on" ref="panelEl" class="overlay right">
+        <WatchPanel
+          @close="monitor.stop()"
+          @frame="frameAlert"
+          @node="(k) => store.selectNode(k)"
+          @packet="onPacket"
+        />
+      </div>
+
+      <div
+        v-if="monitor.on && monitor.hoveredAlert && monitor.hovered && monitor.hovered.x >= 0"
+        class="alert-tip"
+        :style="{ left: `${monitor.hovered.x + 14}px`, top: `${monitor.hovered.y + 14}px` }"
+        role="tooltip"
+      >
+        <span class="t">{{ monitor.hoveredAlert.title }}</span>
+        <span class="sev" :class="`s${monitor.hoveredAlert.severity}`">{{
+          SEVERITY_LABEL[monitor.hoveredAlert.severity]
+        }}</span>
+        <span class="s">{{ monitor.hoveredAlert.summary }}</span>
+      </div>
       <p v-if="toast" class="toast" role="status">{{ toast }}</p>
     </main>
   </div>
@@ -579,6 +643,52 @@ main {
   position: relative;
   flex: 1;
   min-height: 0;
+}
+
+.alert-tip {
+  position: absolute;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 10px;
+  max-width: 260px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--surface-1) 96%, transparent);
+  border: 1px solid var(--watch);
+  border-radius: var(--radius);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.2);
+  font-size: 12px;
+  color: var(--text-primary);
+  pointer-events: none;
+}
+
+.alert-tip .t {
+  font-weight: 600;
+}
+
+.alert-tip .s {
+  grid-column: 1 / -1;
+  color: var(--text-secondary);
+}
+
+.alert-tip .sev {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-radius: 8px;
+  color: #fff;
+}
+
+.alert-tip .s1 {
+  background: #6b7280;
+}
+
+.alert-tip .s2 {
+  background: #d97706;
+}
+
+.alert-tip .s3 {
+  background: #dc2626;
 }
 
 .toast {

@@ -34,6 +34,9 @@ func (c MQTTConfig) IsEnabled() bool { return c.Enabled == nil || *c.Enabled }
 
 const defaultTopic = "meshcore/+/+/packets"
 
+// statusTopic carries observers' status: subscribed with the packets.
+const statusTopic = "meshcore/+/+/status"
+
 // MQTTSource ingests observations from one MQTT broker.
 type MQTTSource struct {
 	cfg MQTTConfig
@@ -61,7 +64,7 @@ func NewMQTT(cfg MQTTConfig, log *slog.Logger) (*MQTTSource, error) {
 		return nil, fmt.Errorf("source %s: bad brokerUrl: %w", cfg.ID, err)
 	}
 	if len(cfg.Topics) == 0 {
-		cfg.Topics = []string{defaultTopic}
+		cfg.Topics = []string{defaultTopic, statusTopic}
 	}
 	if cfg.ClientID == "" {
 		cfg.ClientID = "meshqual-" + cfg.ID

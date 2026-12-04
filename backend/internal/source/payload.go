@@ -100,6 +100,9 @@ var errNotAPacket = fmt.Errorf("source: not a packet message")
 // Topic shape (meshcoretomqtt, comchan): meshcore/{REGION}/{PUBKEY}/{kind}
 func parseObservation(sourceID, topic string, body []byte, now time.Time) (Observation, error) {
 	region, observerKey, kind := splitTopic(topic)
+	if kind == "status" && observerKey != "" {
+		return parseStatus(sourceID, topic, region, observerKey, body, now), nil
+	}
 	if kind != "" && kind != "packets" {
 		return Observation{}, errNotAPacket
 	}
@@ -136,6 +139,21 @@ func parseObservation(sourceID, topic string, body []byte, now time.Time) (Obser
 		Topic:        topic,
 	}
 	return obs, nil
+}
+
+// parseStatus reads an observer's status message. Any message but an explicit
+// offline one (the broker's last will, mostly) says it is connected.
+func parseStatus(sourceID, topic, region, observerKey string, body []byte, now time.Time) Observation {
+	var p struct {
+		Status string `json:"status"`
+		State  string `json:"state"`
+	}
+	_ = json.Unmarshal(body, &p)
+	state := strings.ToLower(firstNonEmpty(p.Status, p.State, strings.TrimSpace(string(body))))
+	return Observation{
+		SourceID: sourceID, ObserverKey: strings.ToUpper(observerKey), Region: strings.ToUpper(region),
+		ReceivedAt: now, Topic: topic, Status: &ObserverStatus{Online: !strings.Contains(state, "offline")},
+	}
 }
 
 func splitTopic(topic string) (region, pubkey, kind string) {

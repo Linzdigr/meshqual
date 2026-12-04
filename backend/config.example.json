@@ -8,13 +8,13 @@
       "brokerUrl": "mqtts://mqtt.comchan.net:8883",
       "username": "mc_uplink",
       "password": "mc_uplink",
-      "topics": ["meshcore/+/+/packets"],
+      "topics": ["meshcore/+/+/packets", "meshcore/+/+/status"],
       "queueSize": 8192
     },
     {
       "id": "local",
       "brokerUrl": "mqtt://mosquitto:1884",
-      "topics": ["meshcore/+/+/packets"],
+      "topics": ["meshcore/+/+/packets", "meshcore/+/+/status"],
       "queueSize": 4096
     }
   ],

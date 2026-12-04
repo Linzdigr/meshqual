@@ -3,7 +3,10 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import type { NodeSearchHit } from '@/api/types'
 
-const emit = defineEmits<{ select: [NodeSearchHit]; packet: [string] }>()
+const emit = defineEmits<{ select: [NodeSearchHit]; packet: [string]; command: [string] }>()
+
+/** Hidden commands: offered only once typed in full. */
+const COMMANDS: Record<string, string> = { ATTACK_MONITOR: 'Surveillance des attaques' }
 
 const typeLabel: Record<string, string> = {
   repeater: 'Répéteur',
@@ -31,7 +34,7 @@ let ac: AbortController | null = null
 watch(query, (q) => {
   window.clearTimeout(timer)
   ac?.abort()
-  if (packetHash.value) {
+  if (packetHash.value || command.value) {
     open.value = true
     active.value = 0
   }
@@ -64,11 +67,17 @@ const packetHash = computed(() => {
   const h = query.value.replace(/[\s:]/g, '')
   return /^[0-9a-f]{16}$/i.test(h) ? h.toUpperCase() : null
 })
-/** Rows of the list: the packet first when the query is one, then the nodes. */
-const rows = computed(() => (packetHash.value ? 1 : 0) + hits.value.length)
+const command = computed(() => {
+  const c = query.value.trim().toUpperCase()
+  return c in COMMANDS ? c : null
+})
+/** A row before the nodes: a hidden command, or a packet hash. */
+const lead = computed(() => !!(command.value || packetHash.value))
+/** Rows of the list: the lead row, then the nodes. */
+const rows = computed(() => (lead.value ? 1 : 0) + hits.value.length)
 
 const empty = computed(
-  () => open.value && !searching.value && !packetHash.value && answered.value !== '' && hits.value.length === 0,
+  () => open.value && !searching.value && !lead.value && answered.value !== '' && hits.value.length === 0,
 )
 
 function done() {
@@ -78,9 +87,10 @@ function done() {
 }
 
 function choose(i: number) {
-  if (packetHash.value) {
+  if (lead.value) {
     if (i === 0) {
-      emit('packet', packetHash.value)
+      if (command.value) emit('command', command.value)
+      else emit('packet', packetHash.value!)
       return done()
     }
     i--
@@ -146,26 +156,32 @@ onUnmounted(() => {
     />
     <ul v-if="open && rows" id="node-search-list" class="list" role="listbox">
       <li
-        v-if="packetHash"
+        v-if="lead"
         id="node-hit-0"
         role="option"
         :aria-selected="active === 0"
-        :class="{ active: active === 0 }"
+        :class="{ active: active === 0, command: !!command }"
         @mousedown.prevent="choose(0)"
         @mousemove="active = 0"
       >
-        <span class="name">Chemin du paquet</span>
-        <span class="meta mono">{{ packetHash }}</span>
+        <template v-if="command">
+          <span class="name mono">{{ command }}</span>
+          <span class="meta">{{ COMMANDS[command] }}</span>
+        </template>
+        <template v-else>
+          <span class="name">Chemin du paquet</span>
+          <span class="meta mono">{{ packetHash }}</span>
+        </template>
       </li>
       <li
         v-for="(h, j) in hits"
-        :id="`node-hit-${j + (packetHash ? 1 : 0)}`"
+        :id="`node-hit-${j + (lead ? 1 : 0)}`"
         :key="h.key"
         role="option"
-        :aria-selected="j + (packetHash ? 1 : 0) === active"
-        :class="{ active: j + (packetHash ? 1 : 0) === active }"
-        @mousedown.prevent="choose(j + (packetHash ? 1 : 0))"
-        @mousemove="active = j + (packetHash ? 1 : 0)"
+        :aria-selected="j + (lead ? 1 : 0) === active"
+        :class="{ active: j + (lead ? 1 : 0) === active }"
+        @mousedown.prevent="choose(j + (lead ? 1 : 0))"
+        @mousemove="active = j + (lead ? 1 : 0)"
       >
         <span class="name">{{ h.name || h.key.slice(0, 8) }}</span>
         <span class="meta">
@@ -261,6 +277,10 @@ li.active {
 
 .mono {
   font-family: var(--mono);
+}
+
+li.command .name {
+  color: var(--watch);
 }
 
 .none {

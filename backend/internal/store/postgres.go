@@ -212,7 +212,8 @@ func (p *Postgres) WriteObservations(ctx context.Context, rows []ObservationRow)
 	_, err := p.pool.CopyFrom(ctx,
 		pgx.Identifier{"observations"},
 		[]string{"time", "source_id", "observer_key", "region", "route_type", "payload_type",
-			"hop_count", "hash_size", "path", "snr", "rssi", "wire_hash", "frame_len", "packet_hash", "origin_key"},
+			"hop_count", "hash_size", "path", "snr", "rssi", "wire_hash", "frame_len", "packet_hash", "origin_key",
+			"payload_head", "transport_code"},
 		pgx.CopyFromSlice(len(rows), func(i int) ([]any, error) {
 			r := rows[i]
 			var rssi *int16
@@ -223,7 +224,31 @@ func (p *Postgres) WriteObservations(ctx context.Context, rows []ObservationRow)
 			return []any{
 				r.At, r.SourceID, key(r.ObserverKey), r.Region, int16(r.RouteType), int16(r.PayloadType),
 				int16(r.HopCount), int16(r.HashSize), r.Path, r.SNR, rssi, key(r.WireHash), r.FrameLen,
-				key(r.PacketHash), key(r.OriginKey),
+				key(r.PacketHash), key(r.OriginKey), r.PayloadHead, r.TransportCode,
+			}, nil
+		}))
+	return err
+}
+
+// WriteAdverts appends to the advert history.
+func (p *Postgres) WriteAdverts(ctx context.Context, adverts []ingest.AdvertEvent) error {
+	if len(adverts) == 0 {
+		return nil
+	}
+	_, err := p.pool.CopyFrom(ctx,
+		pgx.Identifier{"adverts"},
+		[]string{"time", "key", "advert_ts", "name", "node_type", "latitude", "longitude",
+			"clock_offset_s", "older", "signature_ok", "observer_key", "hops", "packet_hash"},
+		pgx.CopyFromSlice(len(adverts), func(i int) ([]any, error) {
+			a := adverts[i]
+			var off *int64
+			if a.ClockOffset != nil {
+				v := int64(*a.ClockOffset / time.Second)
+				off = &v
+			}
+			return []any{
+				a.At, key(a.Key), int64(a.Timestamp), a.Name, int16(a.NodeType), a.Latitude, a.Longitude,
+				off, a.Older, a.SignatureOK, key(a.Observer), int16(a.Hops), key(a.PacketHash),
 			}, nil
 		}))
 	return err

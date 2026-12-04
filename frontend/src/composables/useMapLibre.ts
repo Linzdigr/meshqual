@@ -44,6 +44,8 @@ const TRACE_PATH_SOURCE = 'trace-path'
 const TRACE_LABELS_SOURCE = 'trace-labels'
 /** The way a packet went, found by its hash (map/packetPath). */
 const PACKET_SOURCE = 'packet-path'
+/** ATTACK_MONITOR: a scope reticle per alert zone (map/reticle). */
+const WATCH_SOURCE = 'watch'
 
 const LAYER_CASING = 'links-casing'
 const LAYER_TOPOLOGY = 'links-topology'
@@ -71,6 +73,10 @@ const LAYER_SITE_RING = 'siting-ring'
 const LAYER_SITE_NUMBERS = 'siting-numbers'
 const SITE_RING = 'site-ring'
 const LAYER_PACKET_LINE = 'packet-path-line'
+const LAYER_WATCH_AREA = 'watch-area'
+const LAYER_WATCH_HALO = 'watch-halo'
+const LAYER_WATCH_LINES = 'watch-lines'
+const LAYER_WATCH_RING = 'watch-ring'
 const LAYER_PACKET_NODES = 'packet-path-nodes'
 const LAYER_PACKET_LABELS = 'packet-path-labels'
 const LAYER_TRACE_LINE = 'trace-path-line'
@@ -92,6 +98,9 @@ const EMPTY_FC = { type: 'FeatureCollection', features: [] } as const
 const LAYER_ALTITUDE = 'altitude'
 const ALTITUDE_SOURCE = 'terrain-dem'
 /** Strong enough to read the ramp, light enough for the basemap to show through. */
+/** ATTACK_MONITOR reticles: green, bright on dark, deeper on light. */
+const watchColor = (dark: boolean) => (dark ? '#4ade80' : '#15803d')
+
 /** A packet's way: cyan, apart from the SNR ramp and the blue trace path. */
 const packetColor = (dark: boolean) => (dark ? '#3bc9db' : '#0c8599')
 
@@ -429,6 +438,7 @@ function baseStyle(dark: boolean): StyleSpecification {
       [TRACE_PATH_SOURCE]: { type: 'geojson', data: EMPTY_FC as never },
       [TRACE_LABELS_SOURCE]: { type: 'geojson', data: EMPTY_FC as never },
       [PACKET_SOURCE]: { type: 'geojson', data: EMPTY_FC as never },
+      [WATCH_SOURCE]: { type: 'geojson', data: EMPTY_FC as never },
       [ALTITUDE_SOURCE]: {
         type: 'raster-dem',
         tiles: [TERRARIUM_URL],
@@ -886,6 +896,63 @@ function dataLayers(dark: boolean, thresholds: readonly number[], palette: SnrPa
         'text-halo-width': 2,
       },
     },
+    // ATTACK_MONITOR: a green scope reticle on each alert zone, on top of all.
+    {
+      id: LAYER_WATCH_AREA,
+      type: 'fill' as const,
+      source: WATCH_SOURCE,
+      filter: ['==', ['get', 'part'], 'area'] as ExpressionSpecification,
+      paint: {
+        'fill-color': watchColor(dark),
+        'fill-opacity': ['case', ['get', 'on'], 0.1, 0.03] as ExpressionSpecification,
+      },
+    },
+    {
+      id: LAYER_WATCH_HALO,
+      type: 'line' as const,
+      source: WATCH_SOURCE,
+      filter: ['in', ['get', 'part'], ['literal', ['bracket', 'cross', 'tick']]] as ExpressionSpecification,
+      layout: { 'line-cap': 'square' as const, 'line-join': 'miter' as const },
+      paint: {
+        'line-color': surface,
+        'line-width': ['match', ['get', 'part'], 'bracket', 7, 3.5] as ExpressionSpecification,
+        'line-opacity': 0.55,
+        'line-blur': 1,
+      },
+    },
+    {
+      id: LAYER_WATCH_LINES,
+      type: 'line' as const,
+      source: WATCH_SOURCE,
+      filter: ['in', ['get', 'part'], ['literal', ['bracket', 'cross', 'tick']]] as ExpressionSpecification,
+      layout: { 'line-cap': 'square' as const, 'line-join': 'miter' as const },
+      paint: {
+        'line-color': watchColor(dark),
+        // Brackets thicken with severity and when hovered or selected.
+        'line-width': [
+          'match',
+          ['get', 'part'],
+          'bracket',
+          ['+', ['*', 0.75, ['get', 'severity']], ['case', ['get', 'on'], 3, 1.75]],
+          'cross',
+          ['case', ['get', 'on'], 1.4, 1],
+          1.2,
+        ] as ExpressionSpecification,
+        'line-opacity': ['match', ['get', 'part'], 'bracket', 1, 0.85] as ExpressionSpecification,
+      },
+    },
+    {
+      id: LAYER_WATCH_RING,
+      type: 'circle' as const,
+      source: WATCH_SOURCE,
+      filter: ['==', ['get', 'part'], 'ring'] as ExpressionSpecification,
+      paint: {
+        'circle-radius': ['case', ['get', 'on'], 6, 4.5] as ExpressionSpecification,
+        'circle-color': 'rgba(0, 0, 0, 0)',
+        'circle-stroke-color': watchColor(dark),
+        'circle-stroke-width': 2,
+      },
+    },
     // The way a packet went: solid between nodes seen in a row, dashed across
     // hops no known node answers to; the originator, relays and observers.
     {
@@ -1031,6 +1098,10 @@ export interface UseMapOptions {
   onSelectSite?: (id: string) => void
   /** The links under the pointer, nearest first; [] when it leaves them. */
   onHoverLinks?: (ids: string[]) => void
+  /** ATTACK_MONITOR: the alert zone under the pointer, and where; null off it. */
+  onHoverAlert?: (id: string | null, point: { x: number; y: number }) => void
+  /** ATTACK_MONITOR: an alert zone clicked. */
+  onSelectAlert?: (id: string) => void
 }
 
 export function useMapLibre(opts: UseMapOptions) {
@@ -1040,6 +1111,7 @@ export function useMapLibre(opts: UseMapOptions) {
   let pendingNodes: FeatureCollection<NodeProperties> | null = null
   let pendingSites: { type: 'FeatureCollection'; features: unknown[] } | null = null
   let pendingPacket: { type: 'FeatureCollection'; features: unknown[] } | null = null
+  let pendingAlerts: { type: 'FeatureCollection'; features: unknown[] } | null = null
 
   /** Animated links; `local` ones come from a trace sent here, not from the server. */
   const active = new Map<
@@ -1109,6 +1181,7 @@ export function useMapLibre(opts: UseMapOptions) {
       if (pendingNodes) setNodes(pendingNodes)
       if (pendingSites) setSites(pendingSites)
       if (pendingPacket) setPacketPath(pendingPacket)
+      if (pendingAlerts) setAlerts(pendingAlerts)
       opts.onMoveEnd(bboxOf(map))
     })
 
@@ -1165,7 +1238,27 @@ export function useMapLibre(opts: UseMapOptions) {
       return typeof id === 'string' ? id : null
     }
 
+    // The smallest zone under the pointer: nested alerts stay reachable.
+    const alertAt = (point: maplibregl.Point): string | null => {
+      if (!map || !map.getLayer(LAYER_WATCH_AREA)) return null
+      let best: string | null = null
+      let bestArea = Infinity
+      for (const f of map.queryRenderedFeatures(point, { layers: [LAYER_WATCH_AREA] })) {
+        const id = f.properties?.['id']
+        const ring = (f.geometry as { coordinates?: number[][][] }).coordinates?.[0]
+        if (typeof id !== 'string' || !ring) continue
+        const area = Math.abs((ring[1]![0]! - ring[0]![0]!) * (ring[2]![1]! - ring[1]![1]!))
+        if (area < bestArea) [best, bestArea] = [id, area]
+      }
+      return best
+    }
+
     map.on('click', (e) => {
+      const alert = alertAt(e.point)
+      if (alert && opts.onSelectAlert) {
+        opts.onSelectAlert(alert)
+        return
+      }
       const site = siteAt(e.point)
       if (site) {
         opts.onSelectSite?.(site)
@@ -1194,12 +1287,17 @@ export function useMapLibre(opts: UseMapOptions) {
     }
     map.on('mousemove', (e) => {
       if (!map) return
-      const onNode = !!(siteAt(e.point) || nodeAt(e.point))
+      const alert = alertAt(e.point)
+      opts.onHoverAlert?.(alert, { x: e.point.x, y: e.point.y })
+      const onNode = !!(alert || siteAt(e.point) || nodeAt(e.point))
       const links = onNode ? [] : hitAt(e.point)
       map.getCanvas().style.cursor = onNode || links.length > 0 ? 'pointer' : ''
       emitHover([...new Set(links.map((f) => f.properties?.['linkId']).filter((id): id is string => typeof id === 'string'))])
     })
-    map.on('mouseout', () => emitHover([]))
+    map.on('mouseout', () => {
+      emitHover([])
+      opts.onHoverAlert?.(null, { x: 0, y: 0 })
+    })
   }
 
   function addDataLayers() {
@@ -1604,6 +1702,10 @@ export function useMapLibre(opts: UseMapOptions) {
   function retheme() {
     if (!map || !ready) return
     for (const id of [
+      LAYER_WATCH_RING,
+      LAYER_WATCH_LINES,
+      LAYER_WATCH_HALO,
+      LAYER_WATCH_AREA,
       LAYER_HOVER,
       LAYER_PACKET_LABELS,
       LAYER_PACKET_NODES,
@@ -1820,6 +1922,13 @@ export function useMapLibre(opts: UseMapOptions) {
     src.setData({ type: 'FeatureCollection', features } as never)
   }
 
+  /** ATTACK_MONITOR reticles (map/reticle); an empty collection clears them. */
+  function setAlerts(fc: { type: 'FeatureCollection'; features: unknown[] }) {
+    const src = map?.getSource(WATCH_SOURCE) as maplibregl.GeoJSONSource | undefined
+    if (src) src.setData(fc as never)
+    else pendingAlerts = fc
+  }
+
   /** The way a packet went (map/packetPath); an empty collection clears it. */
   function setPacketPath(fc: { type: 'FeatureCollection'; features: unknown[] }) {
     const src = map?.getSource(PACKET_SOURCE) as maplibregl.GeoJSONSource | undefined
@@ -1881,6 +1990,7 @@ export function useMapLibre(opts: UseMapOptions) {
     markOnLink,
     animateHops,
     setPacketPath,
+    setAlerts,
     setTracePath,
     setTraceLabels,
     setTraceFocus,

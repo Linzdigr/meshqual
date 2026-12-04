@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
@@ -567,6 +568,7 @@ func (nopSink) WriteSamples(context.Context, []Sample) error            { return
 func (nopSink) UpsertNodes(context.Context, []NodeUpsert) error         { return nil }
 func (nopSink) MarkRelayed(context.Context, map[string]time.Time) error { return nil }
 func (nopSink) WriteReceptions(context.Context, []Reception) error      { return nil }
+func (nopSink) WriteAdverts(context.Context, []AdvertEvent) error       { return nil }
 
 // An observer hears a trace at each retransmission, each one carrying the SNR
 // of every hop before: each hop of a trace is recorded once.
@@ -718,4 +720,36 @@ func TestDirectSNRGoesToTheRelayThatSentIt(t *testing.T) {
 func lid(x, y string) LinkID {
 	id, _ := NewLinkID(x, y)
 	return id
+}
+
+// A forged advert (bad signature) moves nothing and is kept as evidence; a
+// signed one goes through.
+func TestForgedAdvertIsIgnored(t *testing.T) {
+	VerifyAdvertSignatures = true
+	defer func() { VerifyAdvertSignatures = false }()
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	build := func(name string, sign bool) []byte {
+		a := append([]byte{meshcore.AdvTypeRepeater | 0x80}, []byte(name)...)
+		ts := binary.LittleEndian.AppendUint32(nil, 1_800_000_000)
+		msg := append(append(append([]byte{}, pub...), ts...), a...)
+		sig := make([]byte, 64)
+		if sign {
+			sig = ed25519.Sign(priv, msg)
+		}
+		payload := append(append(append(append([]byte{}, pub...), ts...), sig...), a...)
+		return append([]byte{hdr(meshcore.RouteFlood, meshcore.PayloadAdvert), plen(0, 1)}, payload...)
+	}
+	r := NewResolver()
+	d, err := Decode(source.Observation{Raw: build("Genuine", true), ReceivedAt: time.Now()}, r)
+	if err != nil || d.Forged || d.AdvertEvent == nil || !d.AdvertEvent.SignatureOK {
+		t.Fatalf("signed advert: %+v %v", d, err)
+	}
+	// The same key, renamed without the private key.
+	d, _ = Decode(source.Observation{Raw: build("Imposter", false), ReceivedAt: time.Now()}, r)
+	if !d.Forged || d.AdvertEvent == nil || d.AdvertEvent.SignatureOK {
+		t.Fatalf("forged advert not flagged: %+v", d)
+	}
+	if n, _ := r.Get(hexUp(pub)); n.Name != "Genuine" {
+		t.Fatalf("forged advert renamed the node to %q", n.Name)
+	}
 }

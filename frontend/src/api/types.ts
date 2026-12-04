@@ -286,6 +286,36 @@ export interface PacketTrace {
   receptions: PacketReception[]
 }
 
+/** A suspected attack (GET /api/alerts, backend internal/watch). */
+export interface Alert {
+  id: string
+  rule: string
+  title: string
+  /** 1 low, 2 medium, 3 high. */
+  severity: 1 | 2 | 3
+  summary: string
+  zone: { minLat: number; minLon: number; maxLat: number; maxLon: number }
+  nodes: { key: string; name?: string; role: string }[]
+  packets?: string[]
+  facts: { label: string; value: string }[]
+  firstSeen: string
+  lastSeen: string
+}
+
+export interface AlertRule {
+  id: string
+  title: string
+  what: string
+}
+
+export interface AlertsResponse {
+  enabled: boolean
+  evaluatedAt?: string
+  error?: string
+  rules: AlertRule[]
+  alerts: Alert[]
+}
+
 export interface NodeSearchHit {
   key: string
   name: string

@@ -30,6 +30,10 @@ type Decoded struct {
 	// measured sample waits for the pipeline to find it.
 	Direct *DirectRx
 
+	// AdvertEvent is set for an advert worth keeping in the advert history:
+	// the first copy of each new advert of a node, or any forged one.
+	AdvertEvent *AdvertEvent
+
 	// Attribution counters, so the API can state how much of the traffic could
 	// not be pinned to a pair of known nodes instead of quietly dropping it.
 	HopsTotal      int
@@ -39,9 +43,34 @@ type Decoded struct {
 	// apart to be one radio hop (see Resolver.Plausible).
 	LinksImplausible int
 	WireHash         string
+	// Forged: an advert whose signature fails, ignored but for AdvertEvent.
+	Forged bool
 	// PacketHash is the firmware's packet hash (meshcore.Packet.PacketHash),
 	// uppercase hex: the same on every copy of the packet.
 	PacketHash string
+}
+
+// VerifyAdvertSignatures: adverts whose Ed25519 signature fails are ignored.
+// Only tests that build unsigned adverts turn it off.
+var VerifyAdvertSignatures = true
+
+// AdvertEvent is one advert as received, for the advert history (positions
+// over time, replays, clock resets, forged signatures).
+type AdvertEvent struct {
+	At          time.Time
+	Key         string
+	Timestamp   uint32
+	Name        string
+	NodeType    uint8
+	Latitude    *float64
+	Longitude   *float64
+	ClockOffset *time.Duration
+	// Older: its timestamp is before the node's previous advert.
+	Older       bool
+	SignatureOK bool
+	Observer    string
+	Hops        int
+	PacketHash  string
 }
 
 // Decode attributes one observation to zero or more link samples.
@@ -72,6 +101,20 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 	// An ADVERT is the only passive source of identity and position.
 	if pkt.PayloadType() == meshcore.PayloadAdvert {
 		if adv, err := pkt.DecodeAdvert(); err == nil {
+			ev := &AdvertEvent{
+				At: obs.ReceivedAt, Key: adv.PublicKeyHex(), Timestamp: adv.Timestamp, Name: adv.Name,
+				NodeType: adv.NodeType, Latitude: adv.Latitude, Longitude: adv.Longitude,
+				Observer: observer, Hops: pkt.HopCount(), PacketHash: d.PacketHash, SignatureOK: true,
+			}
+			// Nodes drop an advert whose signature fails and never relay it:
+			// one that reaches us was forged (or injected over MQTT) and must
+			// not move or rename the node it claims to be. Kept as evidence.
+			if VerifyAdvertSignatures && !adv.Verify() {
+				ev.SignatureOK = false
+				d.AdvertEvent = ev
+				d.Forged = true
+				return d, nil
+			}
 			d.Advert = adv
 			r.Upsert(Node{
 				Key: adv.PublicKeyHex(), Name: adv.Name, NodeType: adv.NodeType,
@@ -83,8 +126,13 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 			})
 			// Our own clock, not the observer's: observers drift too.
 			now := time.Now().UTC()
+			prev := r.AdvertTimestamp(adv.PublicKeyHex())
 			if off, ok := r.NoteClock(adv.PublicKeyHex(), adv.Timestamp, now); ok {
 				d.Clock = &ClockReading{Offset: off, At: now}
+				// A new advert of this node: older than the last one is a
+				// replay or a clock set back (a reboot without RTC).
+				ev.ClockOffset, ev.Older = &off, prev != 0 && adv.Timestamp < prev
+				d.AdvertEvent = ev
 			}
 		}
 	}
