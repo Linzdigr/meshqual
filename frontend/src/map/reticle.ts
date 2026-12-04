@@ -134,3 +134,48 @@ export const SEVERITY_LABEL: Record<number, string> = {
   2: "moyenne",
   3: "élevée",
 };
+
+/**
+ * The reticle as a small screen-size icon, for zooms where the zones are too
+ * small to frame (or too many to read): brackets, a broken crosshair and a
+ * ring, white on clear, to be tinted as an SDF image.
+ */
+export function reticleIconImage(): ImageData {
+  const px = 48 // 24 CSS px at pixelRatio 2
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = px
+  const ctx = canvas.getContext('2d')!
+  ctx.strokeStyle = '#ffffff'
+  ctx.lineCap = 'square'
+  const m = 6
+  const b = 11
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  for (const [x, y, sx, sy] of [
+    [m, m, 1, 1],
+    [px - m, m, -1, 1],
+    [px - m, px - m, -1, -1],
+    [m, px - m, 1, -1],
+  ] as const) {
+    ctx.moveTo(x + sx * b, y)
+    ctx.lineTo(x, y)
+    ctx.lineTo(x, y + sy * b)
+  }
+  ctx.stroke()
+  const c = px / 2
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.moveTo(2, c)
+  ctx.lineTo(c - 6, c)
+  ctx.moveTo(c + 6, c)
+  ctx.lineTo(px - 2, c)
+  ctx.moveTo(c, 2)
+  ctx.lineTo(c, c - 6)
+  ctx.moveTo(c, c + 6)
+  ctx.lineTo(c, px - 2)
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.arc(c, c, 4, 0, Math.PI * 2)
+  ctx.stroke()
+  return ctx.getImageData(0, 0, px, px)
+}

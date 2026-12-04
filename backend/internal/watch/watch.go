@@ -182,7 +182,12 @@ func (e *Engine) Evaluate(ctx context.Context) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	dropped := 0
 	for _, a := range raised {
+		if a.Zone.spanKm() > maxZoneKm {
+			dropped++
+			continue
+		}
 		a.Title = ruleTitle[a.Rule]
 		if old := e.alerts[a.ID]; old != nil {
 			a.FirstSeen = old.FirstSeen
@@ -197,6 +202,9 @@ func (e *Engine) Evaluate(ctx context.Context) {
 		if now.Sub(a.LastSeen) > keep {
 			delete(e.alerts, id)
 		}
+	}
+	if dropped > 0 {
+		e.log.Debug("attack monitor: alerts too spread out to place", "dropped", dropped)
 	}
 	e.evaluated = now
 	e.lastErr = strings.Join(errs, "; ")
@@ -217,6 +225,20 @@ func (z *zone) add(lat, lon *float64) {
 }
 
 func (z *zone) ok() bool { return len(z.lat) > 0 }
+
+// within: the point is within km of the first point added (true for the first).
+func (z *zone) within(lat, lon *float64, km float64) bool {
+	if lat == nil || lon == nil {
+		return false
+	}
+	return len(z.lat) == 0 || distKm(z.lat[0], z.lon[0], *lat, *lon) <= km
+}
+
+// maxZoneKm: an alert framing more than this is not one place on the map.
+const maxZoneKm = 60.0
+
+// spanKm is the zone's diagonal.
+func (b Zone) spanKm() float64 { return distKm(b.MinLat, b.MinLon, b.MaxLat, b.MaxLon) }
 
 func (z *zone) box() Zone {
 	b := Zone{MinLat: 90, MinLon: 180, MaxLat: -90, MaxLon: -180}
@@ -279,15 +301,4 @@ func distKm(lat1, lon1, lat2, lon2 float64) float64 {
 	dp, dl := p2-p1, (lon2-lon1)*math.Pi/180
 	h := math.Sin(dp/2)*math.Sin(dp/2) + math.Cos(p1)*math.Cos(p2)*math.Sin(dl/2)*math.Sin(dl/2)
 	return 2 * r * math.Asin(math.Min(1, math.Sqrt(h)))
-}
-
-// fold makes names comparable: lower case, letters and digits only.
-func fold(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }

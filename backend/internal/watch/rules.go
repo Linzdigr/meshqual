@@ -16,6 +16,8 @@ import (
 // a look.
 const (
 	replayGap        = 2 * time.Minute
+	replayMin        = 3 // packets replayed through one entry
+	replayZoneKm     = 40
 	floodWindow      = 10 * time.Minute
 	floodMin         = 60
 	floodFactor      = 5.0
@@ -25,6 +27,8 @@ const (
 	jamSilence       = 15 * time.Minute
 	jamMinPerHour    = 20.0
 	nameOverlap      = 48 * time.Hour
+	nameMaxKeys      = 3 // more keys under one name: a default name
+	nameNearKm       = 30
 	cloneSpeedKmh    = 250.0
 	cloneMinKm       = 20.0
 	influxMin        = 10
@@ -32,9 +36,11 @@ const (
 	loginBurstMin    = 10
 	mappingMin       = 40
 	echoMinFloods    = 50
-	echoMaxShare     = 0.10
+	echoMaxShare     = 0.05
+	echoNearKm       = 25
 	squatEstablished = 14 * 24 * time.Hour
 	squatNew         = 7 * 24 * time.Hour
+	squatNearKm      = 30
 )
 
 var payloadLabel = map[uint8]string{
@@ -117,6 +123,9 @@ func (e *Engine) replays(ctx context.Context, now time.Time) ([]Alert, error) {
 	}
 	var out []Alert
 	for id, g := range groups {
+		if len(g.packets) < replayMin {
+			continue
+		}
 		sev := Severity(1)
 		switch n := len(g.packets); {
 		case n >= 20:
@@ -144,7 +153,11 @@ func (e *Engine) replays(ctx context.Context, now time.Time) ([]Alert, error) {
 		for o := range g.observers {
 			ref, lat, lon := e.node(o, "observateur")
 			nodes = append(nodes, ref)
-			z.add(lat, lon)
+			// The zone is where the copy was sent again: observers far from
+			// the entry heard it after more hops.
+			if g.entry == "" || z.within(lat, lon, replayZoneKm) {
+				z.add(lat, lon)
+			}
 		}
 		if !z.ok() {
 			continue
@@ -339,7 +352,9 @@ func (e *Engine) jamming(ctx context.Context, now time.Time) ([]Alert, error) {
 	var silent []string
 	since := map[string]time.Time{}
 	for _, st := range e.presence.Snapshot() {
-		if !st.Online || now.Sub(st.LastStatus) > jamSilence || now.Sub(st.LastPacket) < jamSilence {
+		// Silent since a packet we saw: one never heard since relayd started
+		// tells nothing (its packets may not reach this broker at all).
+		if !st.Online || st.LastPacket.IsZero() || now.Sub(st.LastPacket) < jamSilence {
 			continue
 		}
 		silent = append(silent, st.Key)
@@ -396,8 +411,13 @@ func (e *Engine) jamming(ctx context.Context, now time.Time) ([]Alert, error) {
 			keys = append(keys, o.key)
 		}
 		sort.Strings(keys)
-		sev := Severity(1)
-		if len(group) >= 2 {
+		// One observer going quiet is its own trouble; several nearby at once
+		// is the air.
+		if len(group) < 2 {
+			continue
+		}
+		sev := Severity(2)
+		if len(group) >= 3 {
 			sev = 3
 		}
 		quiet := now.Sub(since[group[0].key])
@@ -422,40 +442,67 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 	}
 	var out []Alert
 
-	// C1: two keys heard lately under the same name.
-	byName := map[string][]store.NodeRow{}
-	for _, n := range nodes {
-		if f := fold(n.Name); len(f) >= 4 && now.Sub(n.LastSeen) <= nameOverlap {
-			byName[f] = append(byName[f], n)
+	// Keys with a signed advert lately: a newcomer must have one. Before
+	// signatures were checked, a corrupted advert created a ghost node with a
+	// near-copy of a real key and a garbled name; ghosts never advert again.
+	adverts, err := e.src.WatchAdverts(ctx, now.Add(-squatNew))
+	if err != nil {
+		return nil, fmt.Errorf("C1/D1: %w", err)
+	}
+	signed := map[string]bool{}
+	for _, a := range adverts {
+		if a.SignatureOK {
+			signed[a.Key] = true
 		}
 	}
-	for f, ns := range byName {
-		if len(ns) < 2 {
+	isNew := func(n store.NodeRow) bool { return now.Sub(n.FirstSeen) <= squatNew && signed[n.Key] }
+	isEstablished := func(n store.NodeRow) bool {
+		return now.Sub(n.FirstSeen) >= squatEstablished && now.Sub(n.LastSeen) <= nameOverlap
+	}
+	near := func(a, b store.NodeRow, km float64) bool {
+		return a.Latitude != nil && b.Latitude != nil && distKm(*a.Latitude, *a.Longitude, *b.Latitude, *b.Longitude) <= km
+	}
+
+	// C1: a newcomer taking the exact name of an established node of the same
+	// kind, nearby. A name many keys share (a factory default) proves nothing.
+	// Only real nodes count: ghosts (new, never signed) would hide a namesake
+	// or inflate a name's count.
+	byName := map[string][]store.NodeRow{}
+	for _, n := range nodes {
+		name := strings.TrimSpace(n.Name)
+		if len(name) < 3 || defaultName(name) || !(isEstablished(n) || isNew(n)) {
 			continue
 		}
-		sort.Slice(ns, func(i, j int) bool { return ns[i].FirstSeen.Before(ns[j].FirstSeen) })
-		var z zone
-		var refs []NodeRef
-		for i, n := range ns {
-			role := "original"
-			if i > 0 {
-				role = "homonyme"
+		byName[name] = append(byName[name], n)
+	}
+	for name, ns := range byName {
+		if len(ns) < 2 || len(ns) > nameMaxKeys {
+			continue
+		}
+		for _, old := range ns {
+			if !isEstablished(old) {
+				continue
 			}
-			refs = append(refs, NodeRef{Key: n.Key, Name: n.Name, Role: role})
-			z.add(n.Latitude, n.Longitude)
+			for _, nw := range ns {
+				if nw.Key == old.Key || !isNew(nw) || nw.NodeType != old.NodeType || !near(old, nw, nameNearKm) {
+					continue
+				}
+				var z zone
+				z.add(old.Latitude, old.Longitude)
+				z.add(nw.Latitude, nw.Longitude)
+				out = append(out, Alert{
+					ID: "C1:" + nw.Key, Rule: "C1", Severity: 2, Zone: z.box(),
+					Nodes:   []NodeRef{{Key: old.Key, Name: old.Name, Role: "original"}, {Key: nw.Key, Name: nw.Name, Role: "homonyme"}},
+					Summary: fmt.Sprintf("« %s » · nouvelle clé", name),
+					Facts: []Fact{
+						{"Nom", name},
+						{"Original depuis", old.FirstSeen.UTC().Format("02/01/06")},
+						{"Homonyme depuis", nw.FirstSeen.UTC().Format("02/01 15:04")},
+						{"Distance", fmt.Sprintf("%.1f km", distKm(*old.Latitude, *old.Longitude, *nw.Latitude, *nw.Longitude))},
+					},
+				})
+			}
 		}
-		if !z.ok() {
-			continue
-		}
-		out = append(out, Alert{
-			ID: "C1:" + f, Rule: "C1", Severity: 2, Zone: z.box(), Nodes: refs,
-			Summary: fmt.Sprintf("« %s » · %d clés", ns[0].Name, len(ns)),
-			Facts: []Fact{
-				{"Nom", ns[0].Name},
-				{"Clés", fmt.Sprint(len(ns))},
-				{"Plus récente depuis", ns[len(ns)-1].FirstSeen.UTC().Format("02/01 15:04")},
-			},
-		})
 	}
 
 	// C3: many new nodes in one cell (~25 km) within an hour.
@@ -484,15 +531,17 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 	}
 
 	// D1: a new node whose key starts like an established repeater's path
-	// hash. Two bytes or more alike is no accident (1 in 65 536); one byte is
-	// routine on a large mesh, flagged only when the newcomer sits next door.
+	// hash, two bytes or more of it (1 in 65 536 by chance), within radio
+	// range. Repeaters on one-byte hashes are left out: their collisions are
+	// routine.
+	// Only within radio range: on a mesh of thousands, two-byte twins far
+	// apart are chance, and harmless.
 	var established, fresh []store.NodeRow
 	for _, n := range nodes {
 		switch {
-		case (n.NodeType == meshcore.AdvTypeRepeater || n.NodeType == meshcore.AdvTypeRoom) &&
-			now.Sub(n.FirstSeen) >= squatEstablished && now.Sub(n.LastSeen) <= 48*time.Hour:
+		case (n.NodeType == meshcore.AdvTypeRepeater || n.NodeType == meshcore.AdvTypeRoom) && isEstablished(n):
 			established = append(established, n)
-		case now.Sub(n.FirstSeen) <= squatNew:
+		case isNew(n):
 			fresh = append(fresh, n)
 		}
 	}
@@ -502,15 +551,12 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 			if len(nw.Key) < 2*w || !strings.EqualFold(nw.Key[:2*w], old.Key[:2*w]) {
 				continue
 			}
-			near := old.Latitude != nil && nw.Latitude != nil &&
-				distKm(*old.Latitude, *old.Longitude, *nw.Latitude, *nw.Longitude) <= 3
-			if w < 2 && !near {
+			// One byte is 256 values: a twin nearby is as likely chance as
+			// intent, and the mesh lives with such collisions anyway.
+			if w < 2 || !near(old, nw, squatNearKm) {
 				continue
 			}
-			sev := Severity(1)
-			if w >= 2 {
-				sev = 3
-			}
+			sev := Severity(3)
 			var z zone
 			z.add(old.Latitude, old.Longitude)
 			z.add(nw.Latitude, nw.Longitude)
@@ -634,19 +680,21 @@ func (e *Engine) advertRules(ctx context.Context, now time.Time) ([]Alert, error
 			if d < cloneMinKm || d/h < cloneSpeedKmh {
 				continue
 			}
-			var cz zone
-			cz.add(a.Latitude, a.Longitude)
-			cz.add(b.Latitude, b.Longitude)
-			out = append(out, Alert{
-				ID: "C2:" + key, Rule: "C2", Severity: 3, Zone: cz.box(), Nodes: []NodeRef{ref},
-				Summary: fmt.Sprintf("%.0f km en %s", d, minutes(b.At.Sub(a.At))),
-				Facts: []Fact{
-					{"Distance", fmt.Sprintf("%.0f km", d)},
-					{"Intervalle", minutes(b.At.Sub(a.At))},
-					{"Vitesse impliquée", fmt.Sprintf("%.0f km/h", d/h)},
-					{"Nœud", e.nameOf(key)},
-				},
-			})
+			// One reticle on each place: the two are far apart by definition.
+			for i, at := range []store.AdvertRow{a, b} {
+				var cz zone
+				cz.add(at.Latitude, at.Longitude)
+				out = append(out, Alert{
+					ID: fmt.Sprintf("C2:%s:%d", key, i), Rule: "C2", Severity: 3, Zone: cz.box(), Nodes: []NodeRef{ref},
+					Summary: fmt.Sprintf("%s · %.0f km en %s", e.nameOf(key), d, minutes(b.At.Sub(a.At))),
+					Facts: []Fact{
+						{"Position", fmt.Sprintf("%d/2 · %s", i+1, at.At.UTC().Format("02/01 15:04"))},
+						{"Distance", fmt.Sprintf("%.0f km", d)},
+						{"Intervalle", minutes(b.At.Sub(a.At))},
+						{"Vitesse impliquée", fmt.Sprintf("%.0f km/h", d/h)},
+					},
+				})
+			}
 			break
 		}
 	}
@@ -694,6 +742,17 @@ func (e *Engine) observerEcho(ctx context.Context, now time.Time) ([]Alert, erro
 	if err != nil {
 		return nil, fmt.Errorf("F1: %w", err)
 	}
+	// Busy observers with a position: the neighbours that should confirm.
+	type placed struct{ lat, lon float64 }
+	var peers []placed
+	pos := map[string]placed{}
+	for _, o := range echo {
+		if _, lat, lon := e.node(o.Observer, ""); lat != nil && o.Floods >= echoMinFloods {
+			p := placed{*lat, *lon}
+			peers = append(peers, p)
+			pos[o.Observer] = p
+		}
+	}
 	var out []Alert
 	for _, o := range echo {
 		if o.Floods < echoMinFloods {
@@ -703,23 +762,26 @@ func (e *Engine) observerEcho(ctx context.Context, now time.Time) ([]Alert, erro
 		if share >= echoMaxShare {
 			continue
 		}
+		// An observer alone in its area has nobody to confirm it: only one
+		// with a busy neighbour within echoNearKm is out of line.
+		me, ok := pos[o.Observer]
+		if !ok {
+			continue
+		}
+		neighbour := false
+		for _, p := range peers {
+			if p != me && distKm(me.lat, me.lon, p.lat, p.lon) <= echoNearKm {
+				neighbour = true
+				break
+			}
+		}
+		if !neighbour {
+			continue
+		}
 		ref, lat, lon := e.node(o.Observer, "observateur")
 		var z zone
 		z.add(lat, lon)
 		nodes := []NodeRef{ref}
-		if !z.ok() {
-			// No position: place it among the relays it claims to hear.
-			for _, h := range o.LastHops {
-				if k := e.entry(h); k != "" {
-					r, la, lo := e.node(k, "relais entendu")
-					nodes = append(nodes, r)
-					z.add(la, lo)
-				}
-			}
-		}
-		if !z.ok() {
-			continue
-		}
 		out = append(out, Alert{
 			ID: "F1:" + o.Observer, Rule: "F1", Severity: 2, Zone: z.box(), Nodes: nodes,
 			Summary: fmt.Sprintf("%.0f %% confirmé sur %d floods", share*100, o.Floods),

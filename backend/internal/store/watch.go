@@ -202,7 +202,7 @@ GROUP BY 1`, since, minHops)
 	return out, rows.Err()
 }
 
-// ObserverEcho is how many multi-hop floods an observer reported, and how
+// ObserverEcho is how many floods of 3 hops or more an observer reported, and how
 // many of those another observer heard too.
 type ObserverEcho struct {
 	Observer     string
@@ -219,7 +219,7 @@ func (p *Postgres) WatchObserverEcho(ctx context.Context, since time.Time) ([]Ob
 WITH f AS (
   SELECT observer_key, packet_hash, substring(path FROM length(path) - hash_size + 1 FOR hash_size) AS last_hop
   FROM observations
-  WHERE time >= $1 AND route_type IN (0, 1) AND hop_count > 0 AND packet_hash IS NOT NULL AND observer_key IS NOT NULL
+  WHERE time >= $1 AND route_type IN (0, 1) AND hop_count >= 3 AND packet_hash IS NOT NULL AND observer_key IS NOT NULL
 ), c AS (
   SELECT packet_hash, count(DISTINCT observer_key) AS n FROM f GROUP BY 1
 )

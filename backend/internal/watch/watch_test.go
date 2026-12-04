@@ -91,9 +91,13 @@ func TestReplayNeedsTwoObserversOrOneThatHeardBoth(t *testing.T) {
 	entryA := []byte{0xA1}
 	at := now.Add(-20 * time.Minute)
 	f.late = []store.LateCopy{
-		// Packet 1: O heard it, then O again 10 min later via A: replayed.
+		// Packets 1, 1b, 1c: O heard each, then O again 10 min later via A: replayed.
 		{PacketHash: "P1", PayloadType: meshcore.PayloadReq, Observer: k["O"], At: at, Entry: entryA},
 		{PacketHash: "P1", PayloadType: meshcore.PayloadReq, Observer: k["O"], At: at.Add(10 * time.Minute), Entry: entryA},
+		{PacketHash: "P1b", PayloadType: meshcore.PayloadReq, Observer: k["O"], At: at, Entry: entryA},
+		{PacketHash: "P1b", PayloadType: meshcore.PayloadReq, Observer: k["O"], At: at.Add(11 * time.Minute), Entry: entryA},
+		{PacketHash: "P1c", PayloadType: meshcore.PayloadReq, Observer: k["O"], At: at, Entry: entryA},
+		{PacketHash: "P1c", PayloadType: meshcore.PayloadReq, Observer: k["O"], At: at.Add(12 * time.Minute), Entry: entryA},
 		// Packet 2: only one observer, late, never early: maybe its clock.
 		{PacketHash: "P2", PayloadType: meshcore.PayloadTxtMsg, Observer: k["O"], At: at, Entry: entryA},
 		{PacketHash: "P2", PayloadType: meshcore.PayloadTxtMsg, Observer: k["P"], At: at.Add(10 * time.Minute), Entry: entryA},
@@ -102,8 +106,8 @@ func TestReplayNeedsTwoObserversOrOneThatHeardBoth(t *testing.T) {
 	if !ok {
 		t.Fatal("no replay alert")
 	}
-	if len(a.Packets) != 1 || a.Packets[0] != "P1" {
-		t.Errorf("packets %v, want only P1", a.Packets)
+	if len(a.Packets) != 3 || strings.Join(a.Packets, ",") == "" || contains(a.Packets, "P2") {
+		t.Errorf("packets %v, want P1, P1b, P1c", a.Packets)
 	}
 	// A replayed request can re-run a command: medium at least.
 	if a.Severity < 2 || a.Nodes[0].Key != k["A"] || a.Zone.MinLat >= 48.58 || a.Zone.MaxLat <= 48.58 {
@@ -139,46 +143,50 @@ func TestForgedAdvertAndClone(t *testing.T) {
 	if a, ok := got["F2"]; !ok || a.Severity != 3 || a.Nodes[0].Key != k["A"] {
 		t.Errorf("F2 = %+v", got["F2"])
 	}
-	if a, ok := got["C2"]; !ok || a.Severity != 3 {
-		t.Errorf("C2 = %+v", got["C2"])
+	// A clone gets one small reticle on each place, never one spanning both.
+	clones := 0
+	alerts, _, _ := e.Snapshot()
+	for _, a := range alerts {
+		if a.Rule == "C2" {
+			clones++
+			if a.Zone.spanKm() > maxZoneKm {
+				t.Errorf("C2 zone spans %.0f km", a.Zone.spanKm())
+			}
+		}
+	}
+	if clones != 2 {
+		t.Errorf("%d C2 alerts, want 2", clones)
 	}
 }
 
 func TestHashSquat(t *testing.T) {
 	old := key(0x42)
-	twin := "4242" + strings.Repeat("99", 30) // same two-byte prefix, far away
-	near := "42" + strings.Repeat("77", 31)   // same first byte, next door
-	far := "42" + strings.Repeat("55", 31)    // same first byte, far: routine
+	twin := "4242" + strings.Repeat("99", 30)  // two-byte twin within 30 km
+	far := "4242" + strings.Repeat("55", 30)   // two-byte twin far away: chance
+	oneByte := "42" + strings.Repeat("77", 31) // next door, one byte: collision
 	f := &fake{nodes: []store.NodeRow{
-		{Key: old, Name: "Relais", NodeType: meshcore.AdvTypeRepeater, PathHashSize: 1, FirstSeen: now.Add(-60 * 24 * time.Hour),
+		{Key: old, Name: "Relais", NodeType: meshcore.AdvTypeRepeater, PathHashSize: 2, FirstSeen: now.Add(-60 * 24 * time.Hour),
 			LastSeen: now, Latitude: pos(48.58), Longitude: pos(-3.83)},
-		{Key: near, FirstSeen: now.Add(-24 * time.Hour), LastSeen: now, Latitude: pos(48.581), Longitude: pos(-3.83)},
-		{Key: far, FirstSeen: now.Add(-24 * time.Hour), LastSeen: now, Latitude: pos(47.0), Longitude: pos(-1.0)},
+		{Key: twin, FirstSeen: now.Add(-24 * time.Hour), LastSeen: now, Latitude: pos(48.7), Longitude: pos(-3.9)},
+		{Key: far, FirstSeen: now.Add(-24 * time.Hour), LastSeen: now, Latitude: pos(43.6), Longitude: pos(1.44)},
 	}}
+	for _, k := range []string{twin, far, oneByte} {
+		f.adverts = append(f.adverts, store.AdvertRow{At: now.Add(-time.Hour), Key: k, SignatureOK: true})
+	}
 	e, _, _ := setup(f)
 	e.Evaluate(context.Background())
 	alerts, _, _ := e.Snapshot()
-	var ids []string
-	for _, a := range alerts {
-		ids = append(ids, a.ID)
+	if len(alerts) != 1 || alerts[0].ID != "D1:"+twin || alerts[0].Severity != 3 {
+		t.Fatalf("alerts %+v, want only the nearby two-byte twin", alerts)
 	}
-	if len(ids) != 1 || ids[0] != "D1:"+near {
-		t.Fatalf("alerts %v, want only the 1-byte neighbour", ids)
-	}
-	// Two bytes alike is flagged at any distance, and high.
-	f.nodes[0].PathHashSize = 2
-	f.nodes = append(f.nodes, store.NodeRow{Key: twin, FirstSeen: now.Add(-time.Hour), LastSeen: now,
-		Latitude: pos(43.6), Longitude: pos(1.44)})
+	// A repeater on one-byte hashes: a twin next door is a collision.
+	f.nodes[0].PathHashSize = 1
+	f.nodes = append(f.nodes, store.NodeRow{Key: oneByte, FirstSeen: now.Add(-time.Hour), LastSeen: now,
+		Latitude: pos(48.581), Longitude: pos(-3.83)})
+	e.alerts = map[string]*Alert{}
 	e.Evaluate(context.Background())
-	alerts, _, _ = e.Snapshot()
-	found := false
-	for _, a := range alerts {
-		if a.ID == "D1:"+twin && a.Severity == 3 {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("two-byte twin not flagged high: %+v", alerts)
+	if alerts, _, _ := e.Snapshot(); len(alerts) != 0 {
+		t.Errorf("one-byte collision flagged: %+v", alerts)
 	}
 }
 
@@ -191,7 +199,7 @@ func TestJammingNeedsAConnectedUsuallyBusyObserver(t *testing.T) {
 		p.Status(o, true, now.Add(-2*time.Minute))
 	}
 	a, ok := rules(e)["B5"]
-	if !ok || a.Severity != 3 || len(a.Nodes) != 2 {
+	if !ok || a.Severity != 2 || len(a.Nodes) != 2 {
 		t.Fatalf("B5 = %+v", a)
 	}
 	// Offline (last will): not jamming.
@@ -217,5 +225,47 @@ func TestAlertsKeepFirstSeenAndExpire(t *testing.T) {
 	e.now = func() time.Time { return now.Add(7 * time.Hour) }
 	if _, ok := rules(e)["B2"]; ok {
 		t.Error("stale alert kept")
+	}
+}
+
+// A ghost node (no signed advert: a corrupted copy of a real key, before
+// signatures were checked) and a namesake far away are not usurpers.
+func TestNamesakeMustBeNewSignedAndNear(t *testing.T) {
+	old := store.NodeRow{Key: key(0x31), Name: "Fr29_Relais", NodeType: meshcore.AdvTypeRepeater,
+		FirstSeen: now.Add(-60 * 24 * time.Hour), LastSeen: now, Latitude: pos(48.58), Longitude: pos(-3.83)}
+	nb := func(b byte, lat float64) store.NodeRow {
+		return store.NodeRow{Key: key(b), Name: "Fr29_Relais", NodeType: meshcore.AdvTypeRepeater,
+			FirstSeen: now.Add(-24 * time.Hour), LastSeen: now, Latitude: pos(lat), Longitude: pos(-3.83)}
+	}
+	ghost, far, close := nb(0x32, 48.59), nb(0x33, 46.0), nb(0x34, 48.6)
+	f := &fake{nodes: []store.NodeRow{old, ghost, far, close}, adverts: []store.AdvertRow{
+		{At: now.Add(-time.Hour), Key: far.Key, SignatureOK: true},
+		{At: now.Add(-time.Hour), Key: close.Key, SignatureOK: true},
+	}}
+	e, _, _ := setup(f)
+	e.Evaluate(context.Background())
+	alerts, _, _ := e.Snapshot()
+	if len(alerts) != 1 || alerts[0].ID != "C1:"+close.Key {
+		t.Fatalf("alerts %+v, want only the close signed namesake", alerts)
+	}
+	// A slightly different name is not the same name.
+	f.nodes[3].Name = "Fr29 Relais"
+	e.alerts = map[string]*Alert{}
+	e.Evaluate(context.Background())
+	if alerts, _, _ := e.Snapshot(); len(alerts) != 0 {
+		t.Errorf("near-namesake flagged: %+v", alerts)
+	}
+}
+
+func TestDefaultNamesAreNoUsurpation(t *testing.T) {
+	for _, n := range []string{"RAK4631 Repeater", "Heltec Room", "repeater", "NONAME", "A1B2C3D4E5F60718"} {
+		if !defaultName(n) {
+			t.Errorf("%q not taken for a default", n)
+		}
+	}
+	for _, n := range []string{"Fr29_Morlaix-centre", "Big Easy 650", "CAFE"} {
+		if defaultName(n) {
+			t.Errorf("%q taken for a default", n)
+		}
 	}
 }

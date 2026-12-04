@@ -16,6 +16,7 @@ import {
   snrStepExpression,
   type SnrPalette,
 } from '@/styles/scale'
+import { reticleIconImage } from '@/map/reticle'
 import { buildLanes, isAsymmetric, isFunctional, laneId, type BusyRule, type ViewMode } from '@/map/lanes'
 import {
   reliefColorExpression,
@@ -77,6 +78,10 @@ const LAYER_WATCH_AREA = 'watch-area'
 const LAYER_WATCH_HALO = 'watch-halo'
 const LAYER_WATCH_LINES = 'watch-lines'
 const LAYER_WATCH_RING = 'watch-ring'
+const LAYER_WATCH_ICON = 'watch-icon'
+const WATCH_ICON = 'watch-reticle'
+/** Below this zoom an alert is a screen-size reticle, above it a frame on its zone. */
+const WATCH_FRAME_ZOOM = 7
 const LAYER_PACKET_NODES = 'packet-path-nodes'
 const LAYER_PACKET_LABELS = 'packet-path-labels'
 const LAYER_TRACE_LINE = 'trace-path-line'
@@ -901,6 +906,7 @@ function dataLayers(dark: boolean, thresholds: readonly number[], palette: SnrPa
       id: LAYER_WATCH_AREA,
       type: 'fill' as const,
       source: WATCH_SOURCE,
+      minzoom: WATCH_FRAME_ZOOM,
       filter: ['==', ['get', 'part'], 'area'] as ExpressionSpecification,
       paint: {
         'fill-color': watchColor(dark),
@@ -911,6 +917,7 @@ function dataLayers(dark: boolean, thresholds: readonly number[], palette: SnrPa
       id: LAYER_WATCH_HALO,
       type: 'line' as const,
       source: WATCH_SOURCE,
+      minzoom: WATCH_FRAME_ZOOM,
       filter: ['in', ['get', 'part'], ['literal', ['bracket', 'cross', 'tick']]] as ExpressionSpecification,
       layout: { 'line-cap': 'square' as const, 'line-join': 'miter' as const },
       paint: {
@@ -924,6 +931,7 @@ function dataLayers(dark: boolean, thresholds: readonly number[], palette: SnrPa
       id: LAYER_WATCH_LINES,
       type: 'line' as const,
       source: WATCH_SOURCE,
+      minzoom: WATCH_FRAME_ZOOM,
       filter: ['in', ['get', 'part'], ['literal', ['bracket', 'cross', 'tick']]] as ExpressionSpecification,
       layout: { 'line-cap': 'square' as const, 'line-join': 'miter' as const },
       paint: {
@@ -945,12 +953,32 @@ function dataLayers(dark: boolean, thresholds: readonly number[], palette: SnrPa
       id: LAYER_WATCH_RING,
       type: 'circle' as const,
       source: WATCH_SOURCE,
+      minzoom: WATCH_FRAME_ZOOM,
       filter: ['==', ['get', 'part'], 'ring'] as ExpressionSpecification,
       paint: {
         'circle-radius': ['case', ['get', 'on'], 6, 4.5] as ExpressionSpecification,
         'circle-color': 'rgba(0, 0, 0, 0)',
         'circle-stroke-color': watchColor(dark),
         'circle-stroke-width': 2,
+      },
+    },
+    {
+      id: LAYER_WATCH_ICON,
+      type: 'symbol' as const,
+      source: WATCH_SOURCE,
+      maxzoom: WATCH_FRAME_ZOOM,
+      filter: ['==', ['get', 'part'], 'ring'] as ExpressionSpecification,
+      layout: {
+        'icon-image': WATCH_ICON,
+        'icon-size': ['case', ['get', 'on'], 1.3, 1] as ExpressionSpecification,
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'symbol-sort-key': ['-', 0, ['get', 'severity']] as ExpressionSpecification,
+      },
+      paint: {
+        'icon-color': watchColor(dark),
+        'icon-halo-color': surface,
+        'icon-halo-width': 1.5,
       },
     },
     // The way a packet went: solid between nodes seen in a row, dashed across
@@ -1171,6 +1199,7 @@ export function useMapLibre(opts: UseMapOptions) {
       map.addImage(PHONE.light, phoneImage(COMPANION_LIGHT, SURFACE_LIGHT), { pixelRatio: 2 })
       map.addImage(PHONE.dark, phoneImage(COMPANION_DARK, SURFACE_DARK), { pixelRatio: 2 })
       map.addImage(SITE_RING, siteRingImage(map), { pixelRatio: 2 })
+      map.addImage(WATCH_ICON, reticleIconImage(), { pixelRatio: 2, sdf: true })
       addDataLayers()
       ready = true
       applyView()
@@ -1241,6 +1270,15 @@ export function useMapLibre(opts: UseMapOptions) {
     // The smallest zone under the pointer: nested alerts stay reachable.
     const alertAt = (point: maplibregl.Point): string | null => {
       if (!map || !map.getLayer(LAYER_WATCH_AREA)) return null
+      // Below WATCH_FRAME_ZOOM the alerts are icons: hit them with some slack.
+      if (map.getZoom() < WATCH_FRAME_ZOOM) {
+        const box: [maplibregl.PointLike, maplibregl.PointLike] = [
+          [point.x - 4, point.y - 4],
+          [point.x + 4, point.y + 4],
+        ]
+        const id = map.queryRenderedFeatures(box, { layers: [LAYER_WATCH_ICON] })[0]?.properties?.['id']
+        return typeof id === 'string' ? id : null
+      }
       let best: string | null = null
       let bestArea = Infinity
       for (const f of map.queryRenderedFeatures(point, { layers: [LAYER_WATCH_AREA] })) {
@@ -1702,6 +1740,7 @@ export function useMapLibre(opts: UseMapOptions) {
   function retheme() {
     if (!map || !ready) return
     for (const id of [
+      LAYER_WATCH_ICON,
       LAYER_WATCH_RING,
       LAYER_WATCH_LINES,
       LAYER_WATCH_HALO,
