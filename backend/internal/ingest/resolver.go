@@ -120,6 +120,8 @@ type Resolver struct {
 	// observers holds every key that has published as an observer, whether or
 	// not its advert has been heard yet.
 	observers map[string]struct{}
+	// advertSeen: per node, when each recent advert timestamp first arrived.
+	advertSeen map[string]map[uint32]time.Time
 }
 
 // NewResolver returns an empty resolver.
@@ -130,6 +132,7 @@ func NewResolver() *Resolver {
 		nodes:           make(map[string]*Node),
 		byHash:          make(map[meshcore.Hash][]string),
 		observers:       make(map[string]struct{}),
+		advertSeen:      make(map[string]map[uint32]time.Time),
 	}
 }
 
@@ -235,11 +238,11 @@ func (r *Resolver) Resolve(h meshcore.Hash) Resolution {
 			}
 		}
 	}
-	switch len(live) {
-	case 1:
-		return Resolution{Key: live[0], Candidates: len(c)}
-	case 0:
+	if len(live) == 0 {
 		live = c
+	}
+	if len(live) == 1 {
+		return Resolution{Key: live[0], Candidates: len(c)}
 	}
 	return Resolution{Ambiguous: true, Candidates: len(c), Keys: append([]string(nil), live...)}
 }
@@ -339,31 +342,72 @@ func (r *Resolver) MarkRelay(key string, at time.Time) {
 	}
 }
 
-// AdvertTimestamp is the timestamp of the node's last advert taken, 0 if none.
-func (r *Resolver) AdvertTimestamp(key string) uint32 {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if n := r.nodes[strings.ToUpper(key)]; n != nil {
-		return n.advertTS
-	}
-	return 0
-}
+// AdvertKind is what one reception of a node's advert is.
+type AdvertKind int
 
-// NoteClock times a node's advert against our clock: ts is the advert's
-// timestamp, now when it reached relayd. Only the first reception of each
-// advert counts; the others came the long way round. Returns the offset and
-// whether it was taken (a new advert from a known node).
-func (r *Resolver) NoteClock(key string, ts uint32, now time.Time) (time.Duration, bool) {
+const (
+	// AdvertCopy: an advert already received lately, come the long way round
+	// (copies of one flood reach observers over a minute or so, and copies of
+	// adverts sent close together interleave). Nothing new.
+	AdvertCopy AdvertKind = iota
+	// AdvertNew: a later advert than any before.
+	AdvertNew
+	// AdvertReplay: an advert first received over replayAfter ago, sent again.
+	AdvertReplay
+	// AdvertReset: an advert never seen, timed well before the node's latest:
+	// its clock was set back (a reboot without RTC).
+	AdvertReset
+)
+
+// replayAfter: an advert received again after this is no late copy.
+// resetBefore: an unseen advert timed this far back is a clock set back, not
+// one sent just before another and overtaken on the way.
+const (
+	replayAfter = time.Hour
+	resetBefore = time.Hour
+)
+
+// NoteClock classifies a node's advert and times new ones against our
+// clock: ts is the advert's timestamp, now when it reached relayd. Only the
+// first reception of a new advert, or of one after a clock reset, sets the
+// node's offset. Returns the offset and the kind; unknown nodes are AdvertCopy.
+func (r *Resolver) NoteClock(key string, ts uint32, now time.Time) (time.Duration, AdvertKind) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n := r.nodes[strings.ToUpper(key)]
-	if n == nil || ts == n.advertTS {
-		return 0, false
+	key = strings.ToUpper(key)
+	n := r.nodes[key]
+	if n == nil {
+		return 0, AdvertCopy
+	}
+	seen := r.advertSeen[key]
+	if seen == nil {
+		seen = map[uint32]time.Time{}
+		r.advertSeen[key] = seen
+	}
+	if first, ok := seen[ts]; ok || ts == n.advertTS {
+		if ok && now.Sub(first) > replayAfter {
+			return 0, AdvertReplay
+		}
+		return 0, AdvertCopy
+	}
+	seen[ts] = now
+	// Keep a day of timestamps per node.
+	for t, at := range seen {
+		if now.Sub(at) > 24*time.Hour {
+			delete(seen, t)
+		}
+	}
+	kind := AdvertNew
+	if n.advertTS != 0 && ts < n.advertTS {
+		if time.Duration(n.advertTS-ts)*time.Second < resetBefore {
+			return 0, AdvertCopy // sent just before the latest, overtaken on the way
+		}
+		kind = AdvertReset
 	}
 	n.advertTS = ts
 	n.ClockOffset = time.Unix(int64(ts), 0).Sub(now).Round(time.Second)
 	n.ClockAt = now
-	return n.ClockOffset, true
+	return n.ClockOffset, kind
 }
 
 // MarkObserver records that key published what it hears, at the given time:

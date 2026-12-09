@@ -258,7 +258,7 @@ type AdvertRow struct {
 	SignatureOK bool
 	Observer    string
 	PacketHash  string
-	// Replay: the same advert timestamp is on record earlier for this key.
+	// Replay: an advert first received over an hour before, sent again.
 	Replay bool
 }
 
@@ -268,8 +268,7 @@ func (p *Postgres) WatchAdverts(ctx context.Context, since time.Time) ([]AdvertR
 	rows, err := p.pool.Query(ctx, `
 SELECT a.time, a.key, a.advert_ts, COALESCE(a.name, ''), a.latitude, a.longitude, a.older, a.signature_ok,
        a.observer_key, a.packet_hash,
-       a.older AND EXISTS (SELECT 1 FROM adverts b
-         WHERE b.key = a.key AND b.advert_ts = a.advert_ts AND b.time < a.time AND b.signature_ok)
+       a.replay
 FROM adverts a
 WHERE a.time >= $1
 ORDER BY a.time

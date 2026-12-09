@@ -46,8 +46,8 @@ func TestWatchQueries(t *testing.T) {
 		rows = append(rows, rec(o2, ph, meshcore.PayloadAnonReq, []byte{0xA1, 0xB2}, []byte{0x42}, a, now.Add(-5*time.Minute)))
 	}
 	rows = append(rows,
-		rec(o1, "3333333333333333", meshcore.PayloadGrpTxt, []byte{0xA1, 0xB2}, []byte{0x07}, "", now.Add(-2*time.Minute)),
-		rec(o2, "3333333333333333", meshcore.PayloadGrpTxt, []byte{0xA1, 0xC3}, []byte{0x07}, "", now.Add(-2*time.Minute)))
+		rec(o1, "3333333333333333", meshcore.PayloadGrpTxt, []byte{0xA1, 0xB2, 0xD4}, []byte{0x07}, "", now.Add(-2*time.Minute)),
+		rec(o2, "3333333333333333", meshcore.PayloadGrpTxt, []byte{0xA1, 0xC3, 0xD5}, []byte{0x07}, "", now.Add(-2*time.Minute)))
 	if err := pg.WriteObservations(ctx, rows); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestWatchQueries(t *testing.T) {
 	if err := pg.WriteAdverts(ctx, []ingest.AdvertEvent{
 		{At: now.Add(-3 * time.Hour), Key: a, Timestamp: ts, SignatureOK: true, Latitude: &lat, Longitude: &lon, ClockOffset: &off},
 		{At: now.Add(-2 * time.Hour), Key: a, Timestamp: ts + 3600, SignatureOK: true},
-		{At: now.Add(-time.Hour), Key: a, Timestamp: ts, SignatureOK: true, Older: true}, // replay
+		{At: now.Add(-time.Hour), Key: a, Timestamp: ts, SignatureOK: true, Older: true, Replay: true},
 		{At: now.Add(-time.Minute), Key: a, Timestamp: 5, SignatureOK: false, Name: "Imposteur", Observer: o1},
 	}); err != nil {
 		t.Fatal(err)

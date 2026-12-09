@@ -281,7 +281,7 @@ tracker). An alert is an anomaly, not proof: a broken node trips most rules.
 | Rule | Flags |
 |---|---|
 | A1 Rejeu | 3+ packets heard again over 2 min after their first copy (two observers, or one that heard both), through one entry |
-| A3 Rejeu d'annonce | an advert timestamp already on record, sent again |
+| A3 Rejeu d'annonce | an advert first received over an hour before, sent again (copies arriving late, and adverts sent close together whose copies interleave, are not replays) |
 | B1 Inondation | an entry point at 5× its usual rate, 60+ packets in 10 min |
 | B2 Tempête d'annonces | 12+ adverts of one node in an hour |
 | B3 Rafale vers une cible | 40+ requests or private messages to one destination in 10 min |
@@ -292,7 +292,7 @@ tracker). An alert is an anomaly, not proof: a broken node trips most rules.
 | C3 Afflux de nœuds | 10+ new nodes within ~25 km in an hour |
 | D1 Hash squatté | a new signed key on an established repeater's path hash of 2+ bytes, within 30 km, both on the air together as for C1 (1-byte hashes collide routinely: ignored) |
 | D2 Collision de hash | active relays within 15 km, both known on 1-byte path hashes, on the same byte (not an attack: hops through them cannot be told apart) |
-| D4 Redémarrages répétés | a node's clock set back 3+ times in a day |
+| D4 Redémarrages répétés | a node's clock set back by over an hour, 3+ times in a day |
 | E1 Mot de passe forcé | 10+ anonymous login requests to one destination in 10 min |
 | E2 Cartographie active | 40+ traces or discovery requests from one entry point in 10 min |
 | F1 Observateur douteux | an observer with a busy neighbour within 25 km, whose floods of 3+ hops others confirm under 5 % |

@@ -238,7 +238,7 @@ func (p *Postgres) WriteAdverts(ctx context.Context, adverts []ingest.AdvertEven
 	_, err := p.pool.CopyFrom(ctx,
 		pgx.Identifier{"adverts"},
 		[]string{"time", "key", "advert_ts", "name", "node_type", "latitude", "longitude",
-			"clock_offset_s", "older", "signature_ok", "observer_key", "hops", "packet_hash"},
+			"clock_offset_s", "older", "signature_ok", "observer_key", "hops", "packet_hash", "replay"},
 		pgx.CopyFromSlice(len(adverts), func(i int) ([]any, error) {
 			a := adverts[i]
 			var off *int64
@@ -248,7 +248,7 @@ func (p *Postgres) WriteAdverts(ctx context.Context, adverts []ingest.AdvertEven
 			}
 			return []any{
 				a.At, key(a.Key), int64(a.Timestamp), a.Name, int16(a.NodeType), a.Latitude, a.Longitude,
-				off, a.Older, a.SignatureOK, key(a.Observer), int16(a.Hops), key(a.PacketHash),
+				off, a.Older, a.SignatureOK, key(a.Observer), int16(a.Hops), key(a.PacketHash), a.Replay,
 			}, nil
 		}))
 	return err

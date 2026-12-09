@@ -29,6 +29,8 @@ type PacketHop struct {
 	Lat       *float64 `json:"lat,omitempty"`
 	Lon       *float64 `json:"lon,omitempty"`
 	Ambiguous bool     `json:"ambiguous,omitempty"`
+	// Candidates: the live nodes an ambiguous hash could be.
+	Candidates []PacketHop `json:"candidates,omitempty"`
 }
 
 // PacketReception is one observer's copy of the packet.
@@ -111,6 +113,9 @@ func buildPacketTrace(hash string, rows []store.ObservationRow, r *ingest.Resolv
 					hop = named
 				case res.Ambiguous:
 					hop.Ambiguous = true
+					for _, k := range res.Keys {
+						hop.Candidates = append(hop.Candidates, nodeHop(r, k))
+					}
 				}
 				rec.Hops = append(rec.Hops, hop)
 			}

@@ -27,7 +27,12 @@ const TYPE_LABEL: Record<string, string> = {
   CONTROL: 'Contrôle',
 }
 
-const hopName = (h: PacketHop) => h.name || (h.ambiguous ? `${h.hash} (ambigu)` : h.hash ? `${h.hash} ?` : '?')
+const hopName = (h: PacketHop): string => {
+  if (h.name) return h.name
+  if (!h.ambiguous) return h.hash ? `${h.hash} ?` : '?'
+  const c = (h.candidates ?? []).map((x) => x.name || x.key?.slice(0, 8)).filter(Boolean)
+  return c.length ? `${h.hash} (${c.join(' / ')})` : `${h.hash} (ambigu)`
+}
 const time = (at: string) => new Date(at).toLocaleTimeString('fr-FR')
 
 const observers = computed(() => new Set(props.trace?.receptions.map((r) => r.observer.key).filter(Boolean)).size)

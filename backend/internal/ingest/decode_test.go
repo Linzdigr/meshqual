@@ -646,25 +646,59 @@ func TestNoteClockTimesEachAdvertOnce(t *testing.T) {
 
 	// A clock set back to May 2024: a reboot without RTC.
 	ts := uint32(time.Date(2024, 5, 15, 0, 0, 0, 0, time.UTC).Unix())
-	off, ok := r.NoteClock("ab", ts, now)
-	if !ok || off > -2*365*24*time.Hour { // about 2.5 years behind
-		t.Fatalf("offset = %v, %v", off, ok)
+	off, kind := r.NoteClock("ab", ts, now)
+	if kind != AdvertNew || off > -2*365*24*time.Hour { // about 2.5 years behind
+		t.Fatalf("offset = %v, %v", off, kind)
 	}
-	// The same advert again, later: not re-timed.
-	if _, ok := r.NoteClock("AB", ts, now.Add(time.Minute)); ok {
-		t.Error("a second reception of the same advert was timed")
+	// The same advert again, later: a copy, not re-timed.
+	if _, kind := r.NoteClock("AB", ts, now.Add(time.Minute)); kind != AdvertCopy {
+		t.Errorf("second reception = %v", kind)
 	}
 	// A new advert from a synced clock, 3 s in transit.
-	off, ok = r.NoteClock("AB", uint32(now.Unix()), now.Add(3*time.Second))
-	if !ok || off != -3*time.Second {
-		t.Errorf("offset = %v, %v, want -3s", off, ok)
+	off, kind = r.NoteClock("AB", uint32(now.Unix()), now.Add(3*time.Second))
+	if kind != AdvertNew || off != -3*time.Second {
+		t.Errorf("offset = %v, %v, want -3s", off, kind)
 	}
 	n, _ := r.Get("AB")
 	if n.ClockOffset != -3*time.Second || !n.ClockAt.Equal(now.Add(3*time.Second)) {
 		t.Errorf("node clock = %v at %v", n.ClockOffset, n.ClockAt)
 	}
-	if _, ok := r.NoteClock("CD", ts, now); ok {
+	if _, kind := r.NoteClock("CD", ts, now); kind != AdvertCopy {
 		t.Error("an unknown node was timed")
+	}
+}
+
+// Adverts sent seconds apart, their copies interleaved over a minute: all
+// copies, no replay, and the clock does not step back. The same advert again
+// two hours on is a replay; a clock set back a day is a reset.
+func TestAdvertCopiesReplaysAndResets(t *testing.T) {
+	r := NewResolver()
+	r.Upsert(Node{Key: "AB", Name: "n"})
+	now := time.Date(2026, 12, 9, 5, 11, 0, 0, time.UTC)
+	t0 := uint32(now.Unix())
+	seq := []struct {
+		ts   uint32
+		at   time.Duration
+		want AdvertKind
+	}{
+		{t0, 0, AdvertNew},
+		{t0 + 20, 20 * time.Second, AdvertNew},
+		{t0, 40 * time.Second, AdvertCopy}, // a late copy of the first
+		{t0 + 40, 45 * time.Second, AdvertNew},
+		{t0 + 20, 70 * time.Second, AdvertCopy},
+		{t0 + 30, 75 * time.Second, AdvertCopy}, // never seen, just before the latest
+		{t0, 2 * time.Hour, AdvertReplay},
+		{t0 - 86400, 3 * time.Hour, AdvertReset},
+	}
+	for i, s := range seq {
+		if _, kind := r.NoteClock("AB", s.ts, now.Add(s.at)); kind != s.want {
+			t.Errorf("step %d: %v, want %v", i, kind, s.want)
+		}
+		if i == 5 {
+			if n, _ := r.Get("AB"); n.advertTS != t0+40 {
+				t.Errorf("clock stepped back to %d", n.advertTS-t0)
+			}
+		}
 	}
 }
 

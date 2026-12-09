@@ -65,8 +65,10 @@ type AdvertEvent struct {
 	Latitude    *float64
 	Longitude   *float64
 	ClockOffset *time.Duration
-	// Older: its timestamp is before the node's previous advert.
+	// Older: its timestamp is before the node's latest advert (a clock set
+	// back, or a replay). Replay: an advert first received over an hour ago.
 	Older       bool
+	Replay      bool
 	SignatureOK bool
 	Observer    string
 	Hops        int
@@ -126,12 +128,14 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 			})
 			// Our own clock, not the observer's: observers drift too.
 			now := time.Now().UTC()
-			prev := r.AdvertTimestamp(adv.PublicKeyHex())
-			if off, ok := r.NoteClock(adv.PublicKeyHex(), adv.Timestamp, now); ok {
+			switch off, kind := r.NoteClock(adv.PublicKeyHex(), adv.Timestamp, now); kind {
+			case AdvertNew, AdvertReset:
 				d.Clock = &ClockReading{Offset: off, At: now}
-				// A new advert of this node: older than the last one is a
-				// replay or a clock set back (a reboot without RTC).
-				ev.ClockOffset, ev.Older = &off, prev != 0 && adv.Timestamp < prev
+				ev.ClockOffset, ev.Older = &off, kind == AdvertReset
+				d.AdvertEvent = ev
+			case AdvertReplay:
+				// An old advert sent again: on record, the clock left alone.
+				ev.Older, ev.Replay = true, true
 				d.AdvertEvent = ev
 			}
 		}

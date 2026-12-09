@@ -265,6 +265,8 @@ export interface PacketHop {
   lat?: number
   lon?: number
   ambiguous?: boolean
+  /** The live nodes an ambiguous hash could be. */
+  candidates?: PacketHop[]
 }
 
 /** One observer's copy of a packet. */
