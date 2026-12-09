@@ -85,6 +85,9 @@ type Resolution struct {
 	Key        string
 	Ambiguous  bool
 	Candidates int
+	// Keys are the live candidates of an ambiguous hash, for the decoder to
+	// pick from by geography (Disambiguate).
+	Keys []string
 }
 
 // Resolved reports whether exactly one node answers to the hash.
@@ -102,6 +105,12 @@ type Resolver struct {
 	// single known node is as likely an unknown relay sharing its byte. Zero
 	// accepts every width. Set it before sharing.
 	MinPathHashBytes int
+	// CandidateWindow: a node silent longer is no candidate for a hash another
+	// live node shares. Nodes come and go, and a corrupted advert from before
+	// signatures were checked left ghosts: near-copies of real keys, same
+	// leading bytes, never heard again. Set it before sharing.
+	CandidateWindow time.Duration
+	now             func() time.Time
 
 	mu    sync.RWMutex
 	nodes map[string]*Node
@@ -116,9 +125,11 @@ type Resolver struct {
 // NewResolver returns an empty resolver.
 func NewResolver() *Resolver {
 	return &Resolver{
-		nodes:     make(map[string]*Node),
-		byHash:    make(map[meshcore.Hash][]string),
-		observers: make(map[string]struct{}),
+		CandidateWindow: 7 * 24 * time.Hour,
+		now:             time.Now,
+		nodes:           make(map[string]*Node),
+		byHash:          make(map[meshcore.Hash][]string),
+		observers:       make(map[string]struct{}),
 	}
 }
 
@@ -213,9 +224,68 @@ func (r *Resolver) Resolve(h meshcore.Hash) Resolution {
 		return Resolution{}
 	case 1:
 		return Resolution{Key: c[0], Candidates: 1}
-	default:
-		return Resolution{Ambiguous: true, Candidates: len(c)}
 	}
+	// Several nodes share the hash: only the live ones count.
+	var live []string
+	if r.CandidateWindow > 0 {
+		cut := r.now().Add(-r.CandidateWindow)
+		for _, k := range c {
+			if n := r.nodes[k]; n != nil && (n.LastHeard.After(cut) || n.LastRelayed.After(cut)) {
+				live = append(live, k)
+			}
+		}
+	}
+	switch len(live) {
+	case 1:
+		return Resolution{Key: live[0], Candidates: len(c)}
+	case 0:
+		live = c
+	}
+	return Resolution{Ambiguous: true, Candidates: len(c), Keys: append([]string(nil), live...)}
+}
+
+// Disambiguate picks among the candidates of an ambiguous hop the only one
+// within one radio hop (MaxHopKm) of every anchor: the hops either side
+// already known, or the observer that heard it. Anchors without a position
+// tell nothing and are skipped; with none placed, nothing is picked. "" when
+// no single candidate fits.
+func (r *Resolver) Disambiguate(keys []string, anchors ...string) string {
+	if r.MaxHopKm <= 0 {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var placed []*Node
+	for _, a := range anchors {
+		if n := r.nodes[a]; n != nil && n.HasPosition() {
+			placed = append(placed, n)
+		}
+	}
+	if len(placed) == 0 {
+		return ""
+	}
+	pick := ""
+	for _, k := range keys {
+		c := r.nodes[k]
+		if c == nil || !c.HasPosition() {
+			continue
+		}
+		fits := true
+		for _, a := range placed {
+			if geo.HaversineKm(*c.Latitude, *c.Longitude, *a.Latitude, *a.Longitude) > r.MaxHopKm {
+				fits = false
+				break
+			}
+		}
+		if !fits {
+			continue
+		}
+		if pick != "" {
+			return "" // two fit: still ambiguous
+		}
+		pick = k
+	}
+	return pick
 }
 
 // Plausible reports whether nodes a and b can be one radio hop apart.

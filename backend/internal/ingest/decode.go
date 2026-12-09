@@ -151,9 +151,12 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 			return d, nil
 		}
 		d.Trace = tr
-		keys := make([]Resolution, len(tr.Hops))
+		hashes := make([]meshcore.Hash, len(tr.Hops))
 		for i, h := range tr.Hops {
-			keys[i] = r.Resolve(h.Hash)
+			hashes[i] = h.Hash
+		}
+		keys := ResolveHops(r, hashes, "", "")
+		for i := range tr.Hops {
 			// Every hop of a trace forwarded it.
 			if keys[i].Resolved() {
 				r.MarkRelay(keys[i].Key, obs.ReceivedAt)
@@ -188,9 +191,18 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 
 	hops := pkt.Hops()
 
-	res := make([]Resolution, len(hops))
-	for i, h := range hops {
-		res[i] = r.Resolve(h)
+	// A flood's path runs from the originator (named by an advert) to the
+	// relay the observer heard; a direct one is the route still ahead, next
+	// to neither.
+	var before, after string
+	if pkt.IsFlood() {
+		after = observer
+		if d.Advert != nil {
+			before = d.Advert.PublicKeyHex()
+		}
+	}
+	res := ResolveHops(r, hops, before, after)
+	for i := range hops {
 		// A relay named unambiguously in the path was heard relaying.
 		if res[i].Resolved() {
 			r.MarkRelay(res[i].Key, obs.ReceivedAt)
@@ -322,4 +334,42 @@ func AdvertScope(pkt *meshcore.Packet) RegionScope {
 func order(from, to string) (a, b string, forward bool) {
 	id, fwd := NewLinkID(from, to)
 	return id.A, id.B, fwd
+}
+
+// ResolveHops resolves a path's hashes in order, then settles the ambiguous
+// ones by geography (Resolver.Disambiguate), anchored on the hops either side
+// once known, and at the ends on before (the originator) and after (the
+// observer that heard the last hop) when given. A hop settled this way can
+// anchor the next, so it runs until nothing more settles.
+func ResolveHops(r *Resolver, hashes []meshcore.Hash, before, after string) []Resolution {
+	res := make([]Resolution, len(hashes))
+	for i, h := range hashes {
+		res[i] = r.Resolve(h)
+	}
+	for settled := true; settled; {
+		settled = false
+		for i := range res {
+			if !res[i].Ambiguous || len(res[i].Keys) == 0 {
+				continue
+			}
+			var anchors []string
+			switch {
+			case i > 0 && res[i-1].Resolved():
+				anchors = append(anchors, res[i-1].Key)
+			case i == 0 && before != "":
+				anchors = append(anchors, before)
+			}
+			switch {
+			case i+1 < len(res) && res[i+1].Resolved():
+				anchors = append(anchors, res[i+1].Key)
+			case i+1 == len(res) && after != "":
+				anchors = append(anchors, after)
+			}
+			if k := r.Disambiguate(res[i].Keys, anchors...); k != "" {
+				res[i] = Resolution{Key: k, Candidates: res[i].Candidates}
+				settled = true
+			}
+		}
+	}
+	return res
 }

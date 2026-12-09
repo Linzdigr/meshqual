@@ -127,8 +127,15 @@ in three kinds:
 | `trace` | `TRACE` packets, each repeater appends its SNR | per hop |
 | `topology` | two adjacent hops in an observed path | none (drawn dashed grey) |
 
-A hop whose hash matches several known nodes creates no link. A link is only
-drawn when both ends have advertised a position.
+A hop whose hash matches several known nodes is settled before giving up.
+Only nodes heard in the last 7 days compete (a node gone, or a ghost left by a
+corrupted advert before signatures were checked, shares the leading bytes of a
+real key). Between live candidates, the one within one radio hop (`maxHopKm`)
+of the path's known neighbours wins: the hops either side, the originator of an
+advert, the observer for a flood's last hop. A hop two candidates still fit
+creates no link. Every broker feeds one resolver, so a 2-byte hash is shared
+somewhere in the world for about one node in five: without this, those nodes
+had no links. A link is only drawn when both ends have advertised a position.
 
 Who sent the copy an observer heard depends on the routing. A flood packet's
 path lists the relays so far, so the last hash is the transmitter. A direct

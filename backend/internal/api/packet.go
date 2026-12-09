@@ -92,10 +92,18 @@ func buildPacketTrace(hash string, rows []store.ObservationRow, r *ingest.Resolv
 		}
 		// A TRACE's path holds SNR bytes, not hops.
 		if row.PayloadType != meshcore.PayloadTrace && row.HashSize > 0 {
+			var hashes []meshcore.Hash
 			for i := 0; i+row.HashSize <= len(row.Path); i += row.HashSize {
-				raw := row.Path[i : i+row.HashSize]
-				hop := PacketHop{Hash: strings.ToUpper(hex.EncodeToString(raw))}
-				res := r.Resolve(meshcore.NewHash(raw))
+				hashes = append(hashes, meshcore.NewHash(row.Path[i:i+row.HashSize]))
+			}
+			// Settled as the map does (ingest.ResolveHops): a flood runs from
+			// the originator to the observer.
+			var before, after string
+			if rec.Route == "flood" {
+				before, after = row.OriginKey, row.ObserverKey
+			}
+			for i, res := range ingest.ResolveHops(r, hashes, before, after) {
+				hop := PacketHop{Hash: strings.ToUpper(hex.EncodeToString(hashes[i].Bytes()))}
 				switch {
 				case res.Resolved():
 					named := nodeHop(r, res.Key)

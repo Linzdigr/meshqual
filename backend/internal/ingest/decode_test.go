@@ -753,3 +753,70 @@ func TestForgedAdvertIsIgnored(t *testing.T) {
 		t.Fatalf("forged advert renamed the node to %q", n.Name)
 	}
 }
+
+// Two nodes on one 2-byte hash: a silent one (a ghost, a node gone) is no
+// candidate; between live ones, the one within a hop of the path's known
+// neighbours wins; two that both fit stay ambiguous.
+func TestAmbiguousHashSettledByLivenessAndGeography(t *testing.T) {
+	now := time.Now()
+	place := func(r *Resolver, key string, lat, lon float64, heard time.Time) {
+		r.Upsert(Node{Key: key, NodeType: meshcore.AdvTypeRepeater, Latitude: &lat, Longitude: &lon, LastHeard: heard})
+	}
+	twin := func(prefix byte, tail byte) string {
+		raw := make([]byte, 32)
+		for i := range raw {
+			raw[i] = tail
+		}
+		raw[0], raw[1] = prefix, prefix^0x5A
+		return hexUp(raw)
+	}
+	rennes, texas, ghost := twin(0x96, 0x01), twin(0x96, 0x02), twin(0x96, 0x03)
+	b, obs := pk(0x31), pk(0x32)
+
+	// Liveness: the ghost was last heard 30 days ago.
+	r := NewResolver()
+	r.MaxHopKm = 300
+	place(r, rennes, 48.11, -1.68, now)
+	place(r, ghost, 48.11, -1.68, now.Add(-30*24*time.Hour))
+	if res := r.Resolve(meshcore.NewHash(hashOf(rennes, 2))); !res.Resolved() || res.Key != rennes {
+		t.Fatalf("silent twin still competes: %+v", res)
+	}
+
+	// Geography: Rennes and Texas both live; the path's next hop and the
+	// observer are in Brittany.
+	r = NewResolver()
+	r.MaxHopKm = 300
+	place(r, rennes, 48.11, -1.68, now)
+	place(r, texas, 32.75, -97.33, now)
+	place(r, b, 48.2, -1.7, now)
+	place(r, obs, 48.3, -1.6, now)
+	raw := buildFlood([]string{rennes, b}, 2, meshcore.PayloadGrpTxt, []byte{1, 2, 3})
+	d, err := Decode(source.Observation{Raw: raw, ObserverKey: obs, ReceivedAt: now, SNR: f64(4)}, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.HopsAmbiguous != 0 {
+		t.Fatalf("%d hops left ambiguous", d.HopsAmbiguous)
+	}
+	found := false
+	for _, s := range d.Samples {
+		if s.Kind == KindTopology && pairIs(s, rennes, b) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Rennes-B link missing: %+v", d.Samples)
+	}
+
+	// Both candidates within a hop: no guess.
+	r = NewResolver()
+	r.MaxHopKm = 300
+	place(r, rennes, 48.11, -1.68, now)
+	place(r, texas, 48.0, -2.2, now) // a second Breton twin
+	place(r, b, 48.2, -1.7, now)
+	place(r, obs, 48.3, -1.6, now)
+	d, _ = Decode(source.Observation{Raw: raw, ObserverKey: obs, ReceivedAt: now, SNR: f64(4)}, r)
+	if d.HopsAmbiguous != 1 {
+		t.Errorf("two fitting twins resolved: %d ambiguous", d.HopsAmbiguous)
+	}
+}
