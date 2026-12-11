@@ -51,6 +51,10 @@ type nodeInfo struct {
 	// ClockAt when that was; omitted until an advert has been timed.
 	ClockOffsetSec *int64     `json:"clockOffsetSec,omitempty"`
 	ClockAt        *time.Time `json:"clockAt,omitempty"`
+	// LastHeard: its last sign of life; LastRelayed: the last time it was
+	// named relaying in a path. Omitted when unknown.
+	LastHeard   *time.Time `json:"lastHeard,omitempty"`
+	LastRelayed *time.Time `json:"lastRelayed,omitempty"`
 }
 
 type neighbor struct {
@@ -175,6 +179,14 @@ func (s *Server) info(key string) nodeInfo {
 	if !n.ClockAt.IsZero() {
 		off, at := int64(n.ClockOffset/time.Second), n.ClockAt
 		info.ClockOffsetSec, info.ClockAt = &off, &at
+	}
+	if !n.LastHeard.IsZero() {
+		t := n.LastHeard
+		info.LastHeard = &t
+	}
+	if !n.LastRelayed.IsZero() {
+		t := n.LastRelayed
+		info.LastRelayed = &t
 	}
 	return info
 }

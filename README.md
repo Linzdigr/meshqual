@@ -145,8 +145,9 @@ transmitter. The transmitter is the first hop of the copy before: the same
 packet (same packet hash), one hop longer, with the heard path as its tail.
 relayd keeps the copies of each direct packet for two minutes and pins the SNR
 on transmitter → observer only when some observer heard that earlier copy;
-otherwise the value is dropped rather than put on the wrong link. The adjacent
-hops of the remaining route still make topology links.
+otherwise the value is dropped rather than put on the wrong link. The route
+ahead was learnt earlier, possibly days ago: its hops have relayed nothing
+yet, so they get no sign of life and no topology link from it.
 
 Earlier versions put a direct copy's SNR on the last hash. At the first start
 with this fix, relayd moves the stored samples it can to the right pair, from
@@ -174,7 +175,14 @@ for `measureRetention` (default 14 days), because signal between two repeaters
 only comes from occasional traces. Links are drawn at a fixed opacity whatever
 the age of their measurement; the link panel says how old it is.
 
-Nodes not heard for `nodeMaxAge` (default 48 h) leave the map. A node is heard
+Nodes not heard for `nodeMaxAge` (default 48 h) leave the map. The legend's
+**Actifs depuis** (1, 6, 24 or 48 h, kept per browser) narrows that in the
+browser: a node stays if it showed life within the window, a link if traffic
+crossed it within the window between two such nodes. A measurement alone no
+longer keeps a link on the map past the window; the link panel keeps its
+history. The node panel lists the neighbours outside the window greyed, and
+says when the node last advertised and last relayed: a node can relay for days
+after its last advert. A node is heard
 when it adverts, relays in a path that names it unambiguously, or observes.
 
 A node's default region is read from its flood adverts. Scoped adverts only

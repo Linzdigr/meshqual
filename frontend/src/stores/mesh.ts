@@ -4,6 +4,7 @@ import { api, type LinksQuery } from '@/api/client'
 import type {
   BBox,
   CollectionMeta,
+  Feature,
   FeatureCollection,
   Frame,
   Health,
@@ -36,7 +37,13 @@ interface ViewPrefs {
   issues: NodeIssue[]
   /** The clock beside nodes whose clock is off. */
   clock: boolean
+  /** "Actifs depuis": hours of activity a node or link needs to stay on the map. */
+  activeHours: ActiveHours
 }
+
+/** The "Actifs depuis" steps, in hours. 48 h is the server's own limit for nodes. */
+export const ACTIVE_HOURS = [1, 6, 24, 48] as const
+export type ActiveHours = (typeof ACTIVE_HOURS)[number]
 
 /** View preferences are per browser; storage may be unavailable, so it is optional. */
 function loadView(): ViewPrefs {
@@ -52,6 +59,9 @@ function loadView(): ViewPrefs {
         ? NODE_ISSUES.filter((i) => (v.issues as unknown[]).includes(i))
         : [...NODE_ISSUES],
       clock: v.clock !== false,
+      activeHours: (ACTIVE_HOURS as readonly unknown[]).includes(v.activeHours)
+        ? (v.activeHours as ActiveHours)
+        : 48,
     }
   } catch {
     return {
@@ -62,6 +72,7 @@ function loadView(): ViewPrefs {
       bridge: false,
       issues: [...NODE_ISSUES],
       clock: true,
+      activeHours: 48,
     }
   }
 }
@@ -115,14 +126,41 @@ export const useMeshStore = defineStore('mesh', () => {
   const bridge = ref(savedView.bridge)
   const issues = ref<NodeIssue[]>(savedView.issues)
   const clock = ref(savedView.clock)
-  watch([viewMode, asymOnly, palette, altitude, issues, bridge, clock], ([mode, only, pal, alt, iss, br, clk]) => {
-    try {
-      localStorage.setItem(
-        VIEW_KEY,
-        JSON.stringify({ mode, asymOnly: only, palette: pal, altitude: alt, issues: iss, bridge: br, clock: clk }),
-      )
-    } catch {}
-  })
+  const activeHours = ref<ActiveHours>(savedView.activeHours)
+  watch(
+    [viewMode, asymOnly, palette, altitude, issues, bridge, clock, activeHours],
+    ([mode, only, pal, alt, iss, br, clk, act]) => {
+      try {
+        localStorage.setItem(
+          VIEW_KEY,
+          JSON.stringify({ mode, asymOnly: only, palette: pal, altitude: alt, issues: iss, bridge: br, clock: clk, activeHours: act }),
+        )
+      } catch {}
+    },
+  )
+
+  // "Actifs depuis": when each node and link last showed life, on this
+  // browser's clock (the server's age at fetch time, subtracted from then),
+  // and a minute tick so what grows old leaves the map on its own.
+  const nodeHeardAt = new Map<string, number>()
+  const linkHeardAt = new Map<string, number>()
+  const tick = ref(Date.now())
+  globalThis.setInterval(() => (tick.value = Date.now()), 60_000)
+  function stampNodes(fs: Feature<NodeProperties>[]) {
+    const at = Date.now()
+    for (const f of fs) {
+      if (f.properties.ageSec !== undefined) nodeHeardAt.set(f.properties.key, at - f.properties.ageSec * 1000)
+    }
+  }
+  function stampLinks(fs: Feature<LinkProperties>[]) {
+    const at = Date.now()
+    for (const f of fs) linkHeardAt.set(f.properties.linkId, at - f.properties.ageSec * 1000)
+  }
+  /** Unknown activity counts as active: the server only serves nodes heard within its own limit. */
+  function nodeActive(key: string, now: number, windowMs: number) {
+    const at = nodeHeardAt.get(key)
+    return at === undefined || now - at <= windowMs
+  }
   function toggleIssue(i: NodeIssue) {
     issues.value = issues.value.includes(i) ? issues.value.filter((x) => x !== i) : [...issues.value, i]
   }
@@ -172,21 +210,36 @@ export const useMeshStore = defineStore('mesh', () => {
   /** Keys shown whatever the toggle: the companion driving the trace panel. */
   const alwaysShown = ref<string[]>([])
   const hidden = (key: string, type?: string) => type === 'companion' && !alwaysShown.value.includes(key)
-  const visibleNodes = computed(() =>
-    showCompanions.value
-      ? nodes.value
-      : { ...nodes.value, features: nodes.value.features.filter((f) => !hidden(f.properties.key, f.properties.nodeType)) },
-  )
-  const visibleLinks = computed(() =>
-    showCompanions.value
-      ? links.value
-      : {
-          ...links.value,
-          features: links.value.features.filter(
-            (f) => !hidden(f.properties.aKey, f.properties.aType) && !hidden(f.properties.bKey, f.properties.bType),
-          ),
-        },
-  )
+  const activeMs = computed(() => activeHours.value * 3_600_000)
+  const visibleNodes = computed(() => {
+    const now = tick.value
+    const w = activeMs.value
+    return {
+      ...nodes.value,
+      features: nodes.value.features.filter(
+        (f) =>
+          (showCompanions.value || !hidden(f.properties.key, f.properties.nodeType)) &&
+          nodeActive(f.properties.key, now, w),
+      ),
+    }
+  })
+  const visibleLinks = computed(() => {
+    const now = tick.value
+    const w = activeMs.value
+    // A link stays while traffic crossed it within the window, between ends
+    // still active. An end not loaded (out of view) is judged by the link.
+    const loaded = new Set(nodes.value.features.map((f) => f.properties.key))
+    const endOk = (k: string) => !loaded.has(k) || nodeActive(k, now, w)
+    return {
+      ...links.value,
+      features: links.value.features.filter((f) => {
+        const p = f.properties
+        if (!showCompanions.value && (hidden(p.aKey, p.aType) || hidden(p.bKey, p.bType))) return false
+        const at = linkHeardAt.get(p.linkId)
+        return (at === undefined || now - at <= w) && endOk(p.aKey) && endOk(p.bKey)
+      }),
+    }
+  })
   const isCompanion = (t?: string) => t === 'companion'
   const companionCount = computed(() => nodes.value.features.filter((f) => isCompanion(f.properties.nodeType)).length)
   /** Nodes in view per bridge level, for the layer's legend. */
@@ -262,6 +315,8 @@ export const useMeshStore = defineStore('mesh', () => {
         api.links(q, ac.signal),
         api.nodes(bbox.value, ac.signal),
       ])
+      stampLinks(l.features ?? [])
+      stampNodes(n.features ?? [])
       links.value = { ...l, features: l.features ?? [] }
       nodes.value = { ...n, features: n.features ?? [] }
       if (selectedLinkId.value) void loadSelectedFull(selectedLinkId.value)
@@ -286,6 +341,7 @@ export const useMeshStore = defineStore('mesh', () => {
     if (!bbox.value || !links.value.features.length) return refreshLinks()
     try {
       const r = await api.links({ bbox: bbox.value, kinds: kinds.value, minSamples: minSamples.value, ids })
+      stampLinks(r.features ?? [])
       const fresh = new Map((r.features ?? []).map((f) => [f.properties.linkId, f]))
       const asked = new Set(ids)
       const kept = links.value.features
@@ -455,6 +511,7 @@ export const useMeshStore = defineStore('mesh', () => {
     clockOffsetMaxSec,
     clock,
     clockCount,
+    activeHours,
     asymmetricCount,
     functionalCount,
     busyCount,

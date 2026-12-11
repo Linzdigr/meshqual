@@ -390,6 +390,11 @@ func nodeProps(n ingest.Node, listenOnly bool) map[string]any {
 	if !n.ClockAt.IsZero() {
 		p["clockOffsetSec"] = int64(n.ClockOffset / time.Second)
 	}
+	// Seconds since its last sign of life (advert, relay seen in a path,
+	// observation): the map's "Actifs depuis" filter.
+	if !n.LastHeard.IsZero() {
+		p["ageSec"] = int64(time.Since(n.LastHeard) / time.Second)
+	}
 	return p
 }
 

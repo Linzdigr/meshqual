@@ -485,6 +485,7 @@ watch(
   <div class="app">
     <StatusBar
       :meta="store.meta"
+      :shown-links="store.visibleLinks.features.length"
       :health="store.health"
       :stream-connected="stream.connected.value"
       :loading="store.loading"
@@ -576,6 +577,8 @@ watch(
           :clock="store.clock"
           :clock-count="store.clockCount"
           :clock-max-sec="store.clockOffsetMaxSec"
+          :active-hours="store.activeHours"
+          @set-active-hours="(h) => (store.activeHours = h)"
           @toggle-clock="store.clock = !store.clock"
           @toggle-issue="store.toggleIssue"
           v-model:open="legendOpen"
@@ -592,6 +595,7 @@ watch(
           :detail="store.nodeDetail"
           :thresholds="store.snrThresholds"
           :clock-max-sec="store.clockOffsetMaxSec"
+          :active-sec="store.activeHours * 3600"
           :hovered-link-id="hoveredLinkId"
           @close="store.selectNode(null)"
           @open-link="(id) => store.selectLink(id)"

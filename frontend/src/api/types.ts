@@ -75,6 +75,8 @@ export interface NodeProperties {
   bridge?: 'low' | 'medium' | 'high' | 'critical'
   /** Its clock minus the server's at its latest advert, in s; absent until one is timed. */
   clockOffsetSec?: number
+  /** Seconds since its last sign of life (advert, relay seen in a path, observation). */
+  ageSec?: number
 }
 
 export interface CollectionMeta {
@@ -216,6 +218,9 @@ export interface NodeInfo {
   /** Its clock minus the server's at its latest advert, in s, and when that was. */
   clockOffsetSec?: number
   clockAt?: string
+  /** Its last sign of life, and the last time it was named relaying in a path. */
+  lastHeard?: string
+  lastRelayed?: string
 }
 
 export interface NodeNeighbor extends NodeInfo {

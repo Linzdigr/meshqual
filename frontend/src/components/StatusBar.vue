@@ -9,6 +9,8 @@ const props = defineProps<{
   loading: boolean
   error: string | null
   themeMode: string
+  /** Links on the map after the view's filters ("Actifs depuis", companions). */
+  shownLinks?: number
 }>()
 
 const emit = defineEmits<{ cycleTheme: [] }>()
@@ -70,7 +72,7 @@ const attribution = computed(() => {
     <div id="status-details" class="details" :class="{ open: detailsOpen }">
       <div class="group">
         <span class="stat" :class="{ busy: loading }">
-          <span class="mono n">{{ meta?.returned ?? 0 }}</span>
+          <span class="mono n">{{ shownLinks ?? meta?.returned ?? 0 }}</span>
           <span class="l">liens affichés</span>
         </span>
         <span v-if="meta?.truncated" class="chip warning" title="Augmentez le zoom pour tout voir">

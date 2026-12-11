@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ACTIVE_HOURS, type ActiveHours } from '@/stores/mesh'
 import { computed } from 'vue'
 import { snrBuckets, type SnrPalette } from '@/styles/scale'
 import type { LinkKind } from '@/api/types'
@@ -9,6 +10,8 @@ import { formatOffset } from '@/map/clock'
 import type { NodeIssue } from '@/map/nodeIssues'
 
 const props = defineProps<{
+  /** "Actifs depuis": the activity window, in hours. */
+  activeHours: ActiveHours
   thresholds: number[]
   kinds: LinkKind[]
   counts: Record<LinkKind, number>
@@ -48,6 +51,7 @@ const emit = defineEmits<{
   'update:open': [boolean]
   toggleIssue: [NodeIssue]
   toggleClock: []
+  setActiveHours: [ActiveHours]
 }>()
 
 const palettes: { id: SnrPalette; label: string; hint: string }[] = [
@@ -100,6 +104,21 @@ const topologyOn = computed(() => props.kinds.includes('topology'))
         @click="emit('update:open', !open)"
       >
         <i class="pi" :class="open ? 'pi-chevron-up' : 'pi-list'" aria-hidden="true" />
+      </button>
+    </div>
+
+    <div class="activity" role="radiogroup" aria-label="Actifs depuis">
+      <span class="label">Actifs depuis</span>
+      <button
+        v-for="h in ACTIVE_HOURS"
+        :key="h"
+        type="button"
+        role="radio"
+        :aria-checked="activeHours === h"
+        :class="{ on: activeHours === h }"
+        @click="emit('setActiveHours', h)"
+      >
+        {{ h }} h
       </button>
     </div>
 
@@ -587,5 +606,34 @@ ul {
 code {
   font-family: var(--mono);
   font-size: 10px;
+}
+.activity {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0 2px;
+  font-size: 11px;
+}
+
+.activity .label {
+  margin-right: auto;
+  color: var(--text-secondary);
+}
+
+.activity button {
+  padding: 2px 7px;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+
+.activity button.on {
+  background: var(--surface-2);
+  border-color: var(--text-secondary);
+  color: var(--text-primary);
 }
 </style>

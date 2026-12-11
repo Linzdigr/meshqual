@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { BackboneLevel, NodeDetail, NodeNeighbor } from '@/api/types'
 import { snrBucketIndex } from '@/styles/scale'
-import { formatDuration } from '@/utils/duration'
+import { formatDuration, secondsSince } from '@/utils/duration'
 import ShareButton from './ShareButton.vue'
 import WarnIcon from './WarnIcon.vue'
 import ClockIcon from './ClockIcon.vue'
@@ -18,6 +18,8 @@ const props = defineProps<{
   clockMaxSec: number
   /** The link hovered here or on the map, highlighted in both. */
   hoveredLinkId?: string | null
+  /** "Actifs depuis", in s: older neighbours are listed greyed. */
+  activeSec?: number
 }>()
 
 const emit = defineEmits<{ close: []; openLink: [string]; hoverLink: [string | null] }>()
@@ -117,6 +119,19 @@ const levelIndex = computed(() => LEVELS.findIndex((l) => l.id === backbone.valu
 const level = computed(() => (levelIndex.value >= 0 ? LEVELS[levelIndex.value] : undefined))
 
 const neighbors = computed<NodeNeighbor[]>(() => props.detail?.neighbors ?? [])
+
+/** A neighbour off the map under "Actifs depuis": the link or the node silent for longer. */
+function inactive(n: NodeNeighbor): boolean {
+  const w = props.activeSec
+  if (!w) return false
+  return n.ageSec > w || (!!n.lastHeard && secondsSince(n.lastHeard) > w)
+}
+
+/** Its last advert and last relay, when known: a node can relay long after it stops advertising. */
+const lastAdvert = computed(() => (node.value?.clockAt ? formatDuration(secondsSince(node.value.clockAt)) : null))
+const lastRelay = computed(() =>
+  node.value?.lastRelayed ? formatDuration(secondsSince(node.value.lastRelayed)) : null,
+)
 const measuredCount = computed(() => neighbors.value.filter((n) => n.snrQuality !== null).length)
 
 function position(): string {
@@ -140,6 +155,11 @@ function snr(v: number | null): string {
           <span v-if="detail?.ageSec !== undefined" class="mono">
             actif il y a {{ formatDuration(detail.ageSec) }}
           </span>
+        </p>
+        <p v-if="lastAdvert || lastRelay" class="sub mono seen">
+          <template v-if="lastAdvert">annonce il y a {{ lastAdvert }}</template
+          ><template v-if="lastAdvert && lastRelay"> · </template
+          ><template v-if="lastRelay">relais il y a {{ lastRelay }}</template>
         </p>
       </div>
       <ShareButton :title="`${name} — MeshQual`" />
@@ -299,13 +319,17 @@ function snr(v: number | null): string {
               v-for="n in neighbors"
               :key="n.linkId"
               :ref="(el) => (el ? rowEls.set(n.linkId, el as HTMLElement) : rowEls.delete(n.linkId))"
-              :class="{ static: listenOnly, hovered: n.linkId === hoveredLinkId }"
+              :class="{ static: listenOnly, hovered: n.linkId === hoveredLinkId, inactive: inactive(n) }"
               @mouseenter="hoverRow(n.linkId)"
               @mouseleave="hoverRow(null)"
               @focus="hoverRow(n.linkId)"
               @blur="hoverRow(null)"
               :tabindex="listenOnly ? undefined : 0"
-              :title="listenOnly ? undefined : `Ouvrir le lien avec ${n.name || n.key.slice(0, 8)}`"
+              :title="
+                [inactive(n) ? 'Inactif dans la fenêtre « Actifs depuis »' : '', listenOnly ? '' : `Ouvrir le lien avec ${n.name || n.key.slice(0, 8)}`]
+                  .filter(Boolean)
+                  .join(' · ') || undefined
+              "
               @click="!listenOnly && emit('openLink', n.linkId)"
               @keydown.enter="!listenOnly && emit('openLink', n.linkId)"
             >
@@ -395,6 +419,12 @@ function snr(v: number | null): string {
   fill: var(--surface-0);
   stroke: var(--no-data);
   stroke-width: 1.6;
+}
+
+.seen {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
 }
 
 tr.static {
@@ -612,6 +642,10 @@ h3 {
 
 .neighbors tbody tr {
   cursor: pointer;
+}
+
+.neighbors tbody tr.inactive {
+  opacity: 0.45;
 }
 
 .neighbors tbody tr:hover,

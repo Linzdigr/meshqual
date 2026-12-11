@@ -206,9 +206,13 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 		}
 	}
 	res := ResolveHops(r, hops, before, after)
+	// A direct packet's path is the route still ahead, learnt earlier (maybe
+	// days ago): its hops have relayed nothing yet, and may be long gone. No
+	// sign of life, no link: only a flood's path is what just happened.
+	ahead := isDirect(pkt)
 	for i := range hops {
-		// A relay named unambiguously in the path was heard relaying.
-		if res[i].Resolved() {
+		// A relay named unambiguously in a flood's path was heard relaying.
+		if res[i].Resolved() && !ahead {
 			r.MarkRelay(res[i].Key, obs.ReceivedAt)
 		}
 		d.HopsTotal++
@@ -220,8 +224,8 @@ func Decode(obs source.Observation, r *Resolver) (*Decoded, error) {
 		}
 	}
 
-	// Adjacent hops: topology only.
-	for i := 0; i+1 < len(hops); i++ {
+	// Adjacent hops of a flood: topology only.
+	for i := 0; i+1 < len(hops) && !ahead; i++ {
 		if !res[i].Resolved() || !res[i+1].Resolved() {
 			continue
 		}

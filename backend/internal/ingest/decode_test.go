@@ -854,3 +854,25 @@ func TestAmbiguousHashSettledByLivenessAndGeography(t *testing.T) {
 		t.Errorf("two fitting twins resolved: %d ambiguous", d.HopsAmbiguous)
 	}
 }
+
+// A direct packet's route ahead is no sign of life: its hops relayed nothing
+// yet, and the route may be days old. Neither relay marks nor links.
+func TestDirectRouteAheadIsNoSignOfLife(t *testing.T) {
+	b, c, o := pk(0x41), pk(0x42), pk(0x43)
+	r := seedResolver(t, b, c, o)
+	raw := buildDirect([]string{b, c}, 1, meshcore.PayloadReq, []byte{9, 9, 9, 9})
+	d, err := Decode(source.Observation{Raw: raw, ObserverKey: o, ReceivedAt: time.Now()}, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range d.Samples {
+		if s.Kind == KindTopology {
+			t.Errorf("topology link from a route ahead: %+v", s)
+		}
+	}
+	for _, k := range []string{b, c} {
+		if n, _ := r.Get(k); !n.LastRelayed.IsZero() {
+			t.Errorf("%s marked relaying from a route ahead", k[:4])
+		}
+	}
+}
