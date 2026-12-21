@@ -454,23 +454,18 @@ func TestAdvertsHeardAgain(t *testing.T) {
 	}
 	_, _, k := setup(&fake{})
 
-	// B is on every late copy and on no first one: it held them back.
-	got := run(4, right, [][]byte{{0xA1, 0xB2}, {0xA1, 0xB2, 0x0D}, {0xA1, 0xB2, 0x0C}}, nil)
-	d, ok := got["D3"]
-	if !ok || d.Severity != 1 || len(d.Nodes) != 1 || d.Nodes[0].Key != k["B"] || len(d.Packets) != 4 {
-		t.Errorf("late relay: %+v", d)
-	}
-	if a, ok := got["A3"]; ok {
-		t.Errorf("late relay taken for a replay: %+v", a)
-	}
-	// Once or twice is no backlog.
-	if got := run(2, right, [][]byte{{0xA1, 0xB2}}, nil); len(got) != 0 {
-		t.Errorf("two late adverts flagged: %+v", got)
+	// B is on every late copy and on no first one: it held them back, a
+	// backlog and no replay.
+	if got := run(4, right, [][]byte{{0xA1, 0xB2}, {0xA1, 0xB2, 0x0D}, {0xA1, 0xB2, 0x0C}}, nil); len(got) != 0 {
+		t.Errorf("late relay flagged: %+v", got)
 	}
 	// Back on the air through a relay that had already passed them: a replay.
-	got = run(4, right, [][]byte{{0xA1}, {0xA1, 0x0D}}, nil)
+	got := run(4, right, [][]byte{{0xA1}, {0xA1, 0x0D}}, nil)
 	if a, ok := got["A3"]; !ok || a.Severity != 2 || a.Nodes[0].Key != k["A"] || len(a.Packets) != 4 {
 		t.Errorf("replay missed: %+v", got)
+	}
+	if got := run(2, right, [][]byte{{0xA1}, {0xA1, 0x0D}}, nil); len(got) != 0 {
+		t.Errorf("two replayed adverts flagged: %+v", got)
 	}
 	// The same from a node without RTC: it rebooted, on the same clock.
 	if got := run(4, boot, [][]byte{{0xA1}, {0xA1, 0x0D}}, nil); len(got) != 0 {

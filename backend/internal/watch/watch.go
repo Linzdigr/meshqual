@@ -98,7 +98,6 @@ var Rules = []Rule{
 	{"C3", "Afflux de nœuds", "Nouveaux nœuds en nombre, même zone."},
 	{"D1", "Hash squatté", "Nouveau nœud au préfixe d'un répéteur établi."},
 	{"D2", "Collision de hash", "Relais voisins en hash 1 octet, même octet."},
-	{"D3", "Relais en retard", "Retransmet des annonces vieilles de plus d'1 h."},
 	{"D4", "Redémarrages répétés", "Horloge remise à zéro à répétition."},
 	{"E1", "Mot de passe forcé", "Connexions anonymes en rafale."},
 	{"E2", "Cartographie active", "Traces et découvertes en masse."},

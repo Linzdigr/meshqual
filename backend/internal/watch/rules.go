@@ -631,7 +631,7 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 	return out, nil
 }
 
-// A3, C2, D3, D4, F2: from the advert history.
+// A3, C2, D4, F2: from the advert history.
 func (e *Engine) advertRules(ctx context.Context, now time.Time) ([]Alert, error) {
 	rows, err := e.src.WatchAdverts(ctx, now.Add(-24*time.Hour))
 	if err != nil {
@@ -688,10 +688,10 @@ func (e *Engine) advertRules(ctx context.Context, now time.Time) ([]Alert, error
 			out = append(out, c)
 		}
 	}
-	// A3, D3: old adverts sent again, by whom.
+	// A3: old adverts sent again.
 	again, err := e.reemissions(ctx, now, replays)
 	if err != nil {
-		return out, fmt.Errorf("A3/D3: %w", err)
+		return out, fmt.Errorf("A3: %w", err)
 	}
 	return append(out, again...), nil
 }

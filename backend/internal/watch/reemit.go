@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 // it names is the one party not to blame. The paths of the late copies tell:
 //
 //   - A relay on all of them and on none of the first ones held the packet and
-//     let it go late: a backlog, not an attack (D3).
+//     let it go late: a backlog, not an attack. Not reported.
 //   - No such relay: the packet was put back on the air as captured (A3).
 //
 // What looks the same but is neither: a node without RTC starts every boot at
@@ -39,14 +38,14 @@ type sighting struct {
 	packet, origin string
 	delay          time.Duration
 	at             time.Time
-	// held: relays on every late copy and no earlier one, by key.
-	held []string
-	// last: without any, the last relay the late copies share, "" if none.
+	// held: a relay on every late copy and no earlier one let it go late.
+	held bool
+	// last is the last relay the late copies share, "" if none.
 	last      string
 	observers []string
 }
 
-// reemissions raises D3 and A3 from the adverts flagged as replays.
+// reemissions raises A3 from the adverts flagged as replays.
 func (e *Engine) reemissions(ctx context.Context, now time.Time, replays []store.AdvertRow) ([]Alert, error) {
 	if len(replays) == 0 {
 		return nil, nil
@@ -59,7 +58,7 @@ func (e *Engine) reemissions(ctx context.Context, now time.Time, replays []store
 	if err != nil {
 		return nil, err
 	}
-	var late, replayed []sighting
+	var replayed []sighting
 	for i := 0; i < len(copies); {
 		j := i
 		for j < len(copies) && copies[j].PacketHash == copies[i].PacketHash {
@@ -67,16 +66,13 @@ func (e *Engine) reemissions(ctx context.Context, now time.Time, replays []store
 		}
 		ts, ok := timed[copies[i].PacketHash]
 		for _, s := range e.sightings(copies[i:j]) {
-			switch {
-			case len(s.held) > 0:
-				late = append(late, s)
-			case ok && s.at.Add(-s.delay).Sub(time.Unix(ts, 0)).Abs() <= replayClock:
+			if ok && !s.held && s.at.Add(-s.delay).Sub(time.Unix(ts, 0)).Abs() <= replayClock {
 				replayed = append(replayed, s)
 			}
 		}
 		i = j
 	}
-	return append(e.lateRelays(late), e.replayedAdverts(replayed)...), nil
+	return e.replayedAdverts(replayed), nil
 }
 
 // sightings splits one advert's copies, oldest first, into sendings and
@@ -147,20 +143,15 @@ func (e *Engine) sighting(wave []store.AdvertCopy, early map[string]bool) (sight
 	for _, h := range shared {
 		hashes = append(hashes, meshcore.NewHash(h))
 	}
-	unseen := false
 	for i, r := range ingest.ResolveHops(e.r, hashes, s.origin, "") {
 		if !early[string(shared[i])] {
-			unseen = true
-			if r.Resolved() {
-				s.held = append(s.held, r.Key)
-			}
+			s.held = true
 		}
 		if r.Resolved() {
 			s.last = r.Key
 		}
 	}
-	// A relay held it, but nobody we can name.
-	return s, !unseen || len(s.held) > 0
+	return s, true
 }
 
 func hops(c store.AdvertCopy) [][]byte {
@@ -171,82 +162,7 @@ func hops(c store.AdvertCopy) [][]byte {
 	return out
 }
 
-// lateRelays names, again and again, the relay that explains the most late
-// adverts still unexplained. Relays always seen together cannot be told
-// apart: one alert, a reticle on each.
-func (e *Engine) lateRelays(late []sighting) []Alert {
-	var out []Alert
-	for {
-		by := map[string]map[string]bool{}
-		for _, s := range late {
-			for _, k := range s.held {
-				if by[k] == nil {
-					by[k] = map[string]bool{}
-				}
-				by[k][s.packet] = true
-			}
-		}
-		best := 0
-		for _, ps := range by {
-			best = max(best, len(ps))
-		}
-		if best < lateMin {
-			return out
-		}
-		var tops []string
-		for k, ps := range by {
-			if len(ps) == best {
-				tops = append(tops, k)
-			}
-		}
-		sort.Strings(tops)
-		var suspects []string
-		for _, k := range tops {
-			if sameSet(by[k], by[tops[0]]) {
-				suspects = append(suspects, k)
-			}
-		}
-		var rest, mine []sighting
-		for _, s := range late {
-			if contains(s.held, suspects[0]) {
-				mine = append(mine, s)
-			} else {
-				rest = append(rest, s)
-			}
-		}
-		late = rest
-
-		var zones []Zone
-		var nodes []NodeRef
-		var names []string
-		for _, k := range suspects {
-			ref, lat, lon := e.node(k, "relais")
-			nodes = append(nodes, ref)
-			names = append(names, e.nameOf(k))
-			var z zone
-			if z.add(lat, lon); z.ok() {
-				zones = append(zones, z.box())
-			}
-		}
-		if len(zones) == 0 {
-			continue
-		}
-		packets, origins, delay := tally(mine)
-		out = append(out, Alert{
-			ID: "D3:" + strings.Join(suspects, ","), Rule: "D3", Severity: 1, Zone: zones[0], Zones: zones[1:],
-			Nodes: nodes, Packets: firstN(packets, 10),
-			Summary: fmt.Sprintf("%s · %d annonces", strings.Join(names, " ou "), len(packets)),
-			Facts: []Fact{
-				{"Relais", strings.Join(names, " ou ")},
-				{"Annonces (24 h)", fmt.Sprint(len(packets))},
-				{"Nœuds concernés", fmt.Sprint(len(origins))},
-				{"Retard max", minutes(delay)},
-			},
-		})
-	}
-}
-
-// replayedAdverts groups the others by where they came back from: the last
+// replayedAdverts groups the replays by where they came back from: the last
 // relay their late copies share, or the observer that heard them.
 func (e *Engine) replayedAdverts(replayed []sighting) []Alert {
 	by := map[string][]sighting{}
@@ -312,18 +228,6 @@ func tally(ss []sighting) (packets, origins []string, delay time.Duration) {
 		delay = max(delay, s.delay)
 	}
 	return packets, origins, delay
-}
-
-func sameSet(a, b map[string]bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k := range a {
-		if !b[k] {
-			return false
-		}
-	}
-	return true
 }
 
 // forgery tells a forged advert from a corrupted reception. Both fail the
