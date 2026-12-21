@@ -22,6 +22,7 @@ type fake struct {
 	long    []store.LongFlood
 	echo    []store.ObserverEcho
 	adverts []store.AdvertRow
+	reheard []store.AdvertCopy
 	nodes   []store.NodeRow
 }
 
@@ -48,6 +49,9 @@ func (f *fake) WatchObserverEcho(context.Context, time.Time) ([]store.ObserverEc
 }
 func (f *fake) WatchAdverts(context.Context, time.Time) ([]store.AdvertRow, error) {
 	return f.adverts, nil
+}
+func (f *fake) WatchReheardAdverts(context.Context, time.Time) ([]store.AdvertCopy, error) {
+	return f.reheard, nil
 }
 func (f *fake) LoadNodes(context.Context) ([]store.NodeRow, error) { return f.nodes, nil }
 
@@ -131,6 +135,7 @@ func TestForgedAdvertAndClone(t *testing.T) {
 	e, _, k := setup(f)
 	f.adverts = []store.AdvertRow{
 		{At: now.Add(-time.Hour), Key: k["A"], Name: "Imposteur", SignatureOK: false, Observer: k["O"], PacketHash: "F1"},
+		{At: now.Add(-30 * time.Minute), Key: k["A"], Name: "Imposteur", SignatureOK: false, Observer: k["O"], PacketHash: "F2"},
 		// B: Morlaix, Rennes (190 km) 20 minutes later, Morlaix again.
 		{At: now.Add(-2 * time.Hour), Key: k["B"], SignatureOK: true, Latitude: pos(48.58), Longitude: pos(-3.83)},
 		{At: now.Add(-100 * time.Minute), Key: k["B"], SignatureOK: true, Latitude: pos(48.11), Longitude: pos(-1.68)},
@@ -353,31 +358,143 @@ func TestReplacementIsNoUsurpation(t *testing.T) {
 	}
 }
 
-// A bad signature heard by one observer, on a key a few bits off a real one
-// with the same name: that node's advert, damaged on the way. Not a forgery.
-// The same packet heard by two observers was sent as is: a forgery.
+// The F2 alerts production raised, all bit errors: a name that starts right
+// and ends in noise, a position off, a key nobody has. Then what is one.
 func TestCorruptionIsNoForgery(t *testing.T) {
-	f := &fake{}
-	e, _, k := setup(f)
-	damaged := []byte(k["A"])
-	damaged[30] = 'F' // a few bits off A's key
-	f.adverts = []store.AdvertRow{{At: now.Add(-time.Hour), Key: string(damaged), Name: "nA", Observer: k["O"], PacketHash: "C1"}}
-	if _, ok := rules(e)["F2"]; ok {
-		t.Fatal("corrupted reception flagged as forgery")
+	bad := func(key, name, hash, obs string, ago time.Duration) store.AdvertRow {
+		return store.AdvertRow{At: now.Add(-ago), Key: key, Name: name, Observer: obs, PacketHash: hash}
 	}
-	// A's own key, its own name, one observer: a damaged copy too.
-	f.adverts = []store.AdvertRow{{At: now.Add(-time.Hour), Key: k["A"], Name: "nA", Observer: k["O"], PacketHash: "C2"}}
-	e.alerts = map[string]*Alert{}
-	if _, ok := rules(e)["F2"]; ok {
-		t.Fatal("damaged copy of a real advert flagged")
+	run := func(rows func(k map[string]string) []store.AdvertRow) (Alert, bool) {
+		f := &fake{}
+		e, _, k := setup(f)
+		f.adverts = rows(k)
+		a, ok := rules(e)["F2"]
+		return a, ok
 	}
-	// The same bad packet received by two observers: on the air as is.
-	f.adverts = []store.AdvertRow{
-		{At: now.Add(-time.Hour), Key: k["A"], Name: "nA", Observer: k["O"], PacketHash: "C3"},
-		{At: now.Add(-time.Hour), Key: k["A"], Name: "nA", Observer: k["P"], PacketHash: "C3"},
+	quiet := map[string]func(k map[string]string) []store.AdvertRow{
+		"name garbled once": func(k map[string]string) []store.AdvertRow {
+			return []store.AdvertRow{bad(k["A"], "nCMjv>", "H1", k["O"], time.Hour)}
+		},
+		"name garbled twice, never alike": func(k map[string]string) []store.AdvertRow {
+			return []store.AdvertRow{bad(k["A"], "nCMjv>", "H1", k["O"], 2*time.Hour), bad(k["A"], "RaWi<(9", "H2", k["O"], time.Hour)}
+		},
+		"one bad packet, two observers": func(k map[string]string) []store.AdvertRow {
+			return []store.AdvertRow{bad(k["A"], "nCMjv>", "H1", k["O"], time.Hour), bad(k["A"], "nCMjv>", "H1", k["P"], time.Hour)}
+		},
+		"a key nobody has": func(k map[string]string) []store.AdvertRow {
+			return []store.AdvertRow{bad(key(0x37), "", "H1", k["O"], 2*time.Hour), bad(key(0x37), "", "H1", k["P"], time.Hour)}
+		},
+		"position off once": func(k map[string]string) []store.AdvertRow {
+			a := bad(k["A"], "nA", "H1", k["O"], time.Hour)
+			a.Latitude, a.Longitude = pos(12.3), pos(45.6)
+			return []store.AdvertRow{a}
+		},
+		// Renamed today: damaged copies of its old adverts still say the old name.
+		"the node's own former name": func(k map[string]string) []store.AdvertRow {
+			old := store.AdvertRow{At: now.Add(-5 * time.Hour), Key: k["A"], Name: "Ancien nom", SignatureOK: true}
+			return []store.AdvertRow{old, bad(k["A"], "Ancien nom", "H1", k["O"], 2*time.Hour), bad(k["A"], "Ancien nom", "H2", k["O"], time.Hour)}
+		},
 	}
-	e.alerts = map[string]*Alert{}
-	if a, ok := rules(e)["F2"]; !ok || a.Severity != 3 {
-		t.Fatalf("airborne forgery missed: %+v", a)
+	for what, rows := range quiet {
+		if a, ok := run(rows); ok {
+			t.Errorf("%s: flagged %+v", what, a)
+		}
+	}
+
+	a, ok := run(func(k map[string]string) []store.AdvertRow {
+		return []store.AdvertRow{bad(k["A"], "Imposteur", "H1", k["O"], 2*time.Hour), bad(k["A"], "Imposteur", "H2", k["P"], time.Hour)}
+	})
+	if !ok || a.Severity != 3 || !strings.Contains(a.Summary, "Imposteur") {
+		t.Errorf("repeated false name missed: %+v", a)
+	}
+	// Moved 500 km: the reticle is on those that heard it, not on the lie.
+	a, ok = run(func(k map[string]string) []store.AdvertRow {
+		x, y := bad(k["A"], "nA", "H1", k["O"], 2*time.Hour), bad(k["A"], "nA", "H1", k["O"], time.Hour)
+		x.Latitude, x.Longitude, y.Latitude, y.Longitude = pos(45.7), pos(1.1), pos(45.7), pos(1.1)
+		return []store.AdvertRow{x, y}
+	})
+	if !ok || a.Zone.MinLat > 48.57 || a.Zone.MaxLat < 48.57 || a.Zone.MaxLat > 49 {
+		t.Errorf("repeated false position: %v %+v", ok, a)
+	}
+}
+
+// rehear builds the copies of n adverts: a flood by first, then a late one.
+func rehear(n int, origin string, ts func(first time.Time) int64, first, late [][]byte, observers []string) ([]store.AdvertCopy, []store.AdvertRow) {
+	var copies []store.AdvertCopy
+	var rows []store.AdvertRow
+	for i := 0; i < n; i++ {
+		h, at := fmt.Sprintf("P%d", i), now.Add(-time.Duration(20-i)*time.Hour)
+		for j, p := range first {
+			copies = append(copies, store.AdvertCopy{PacketHash: h, Origin: origin, Observer: observers[j%len(observers)],
+				At: at.Add(time.Duration(j) * time.Second), Flood: true, HashSize: 1, Path: p})
+		}
+		back := at.Add(3 * time.Hour)
+		for j, p := range late {
+			copies = append(copies, store.AdvertCopy{PacketHash: h, Origin: origin, Observer: observers[j%len(observers)],
+				At: back.Add(time.Duration(j) * time.Second), Flood: true, HashSize: 1, Path: p})
+			// Every late copy is flagged at reception.
+			rows = append(rows, store.AdvertRow{At: back, Key: origin, Timestamp: ts(at), SignatureOK: true, Older: true, Replay: true, PacketHash: h})
+		}
+	}
+	return copies, rows
+}
+
+func TestAdvertsHeardAgain(t *testing.T) {
+	right := func(at time.Time) int64 { return at.Unix() }
+	boot := func(time.Time) int64 { return 1715770351 + 6*3600 }
+	first := [][]byte{{0xA1}, {0xA1, 0x0D}, {0xA1}, {0xA1, 0x0D}}
+	run := func(n int, ts func(time.Time) int64, late [][]byte, tweak func([]store.AdvertCopy) []store.AdvertCopy) map[string]Alert {
+		f := &fake{}
+		e, _, k := setup(f)
+		f.reheard, f.adverts = rehear(n, key(0x77), ts, first, late, []string{k["O"], k["P"]})
+		if tweak != nil {
+			f.reheard = tweak(f.reheard)
+		}
+		return rules(e)
+	}
+	_, _, k := setup(&fake{})
+
+	// B is on every late copy and on no first one: it held them back.
+	got := run(4, right, [][]byte{{0xA1, 0xB2}, {0xA1, 0xB2, 0x0D}, {0xA1, 0xB2, 0x0C}}, nil)
+	d, ok := got["D3"]
+	if !ok || d.Severity != 1 || len(d.Nodes) != 1 || d.Nodes[0].Key != k["B"] || len(d.Packets) != 4 {
+		t.Errorf("late relay: %+v", d)
+	}
+	if a, ok := got["A3"]; ok {
+		t.Errorf("late relay taken for a replay: %+v", a)
+	}
+	// Once or twice is no backlog.
+	if got := run(2, right, [][]byte{{0xA1, 0xB2}}, nil); len(got) != 0 {
+		t.Errorf("two late adverts flagged: %+v", got)
+	}
+	// Back on the air through a relay that had already passed them: a replay.
+	got = run(4, right, [][]byte{{0xA1}, {0xA1, 0x0D}}, nil)
+	if a, ok := got["A3"]; !ok || a.Severity != 2 || a.Nodes[0].Key != k["A"] || len(a.Packets) != 4 {
+		t.Errorf("replay missed: %+v", got)
+	}
+	// The same from a node without RTC: it rebooted, on the same clock.
+	if got := run(4, boot, [][]byte{{0xA1}, {0xA1, 0x0D}}, nil); len(got) != 0 {
+		t.Errorf("reboots taken for replays: %+v", got)
+	}
+	// A contact shared from an app: direct, zero-hop.
+	if got := run(4, right, [][]byte{{}}, func(c []store.AdvertCopy) []store.AdvertCopy {
+		for i := range c {
+			c[i].Flood = len(c[i].Path) > 0
+		}
+		return c
+	}); len(got) != 0 {
+		t.Errorf("shared contact flagged: %+v", got)
+	}
+	// An observer hours slow dates its copy before the flood: not the first.
+	if got := run(4, right, nil, func(c []store.AdvertCopy) []store.AdvertCopy {
+		var out []store.AdvertCopy
+		for i := 0; i < len(c); i += len(first) {
+			slow := c[i]
+			slow.At, slow.Path = slow.At.Add(-2*time.Hour), []byte{0x0C}
+			out = append(append(out, slow), c[i:i+len(first)]...)
+		}
+		return out
+	}); len(got) != 0 {
+		t.Errorf("slow observer clock flagged: %+v", got)
 	}
 }

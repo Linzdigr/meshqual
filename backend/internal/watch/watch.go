@@ -30,6 +30,7 @@ type Source interface {
 	WatchLongFloods(ctx context.Context, since time.Time, minHops int) ([]store.LongFlood, error)
 	WatchObserverEcho(ctx context.Context, since time.Time) ([]store.ObserverEcho, error)
 	WatchAdverts(ctx context.Context, since time.Time) ([]store.AdvertRow, error)
+	WatchReheardAdverts(ctx context.Context, since time.Time) ([]store.AdvertCopy, error)
 	LoadNodes(ctx context.Context) ([]store.NodeRow, error)
 }
 
@@ -86,7 +87,7 @@ type Rule struct {
 // Rules is the catalog, in panel order.
 var Rules = []Rule{
 	{"A1", "Rejeu", "Paquet réémis plus de 2 min après sa 1re réception."},
-	{"A3", "Rejeu d'annonce", "Ancienne annonce réémise."},
+	{"A3", "Rejeu d'annonce", "Annonces captées puis réémises."},
 	{"B1", "Inondation", "Débit ≥ 5× la normale à un point d'entrée."},
 	{"B2", "Tempête d'annonces", "Annonces en rafale d'un même nœud."},
 	{"B3", "Rafale vers une cible", "Messages en masse vers un même destinataire."},
@@ -97,11 +98,12 @@ var Rules = []Rule{
 	{"C3", "Afflux de nœuds", "Nouveaux nœuds en nombre, même zone."},
 	{"D1", "Hash squatté", "Nouveau nœud au préfixe d'un répéteur établi."},
 	{"D2", "Collision de hash", "Relais voisins en hash 1 octet, même octet."},
+	{"D3", "Relais en retard", "Retransmet des annonces vieilles de plus d'1 h."},
 	{"D4", "Redémarrages répétés", "Horloge remise à zéro à répétition."},
 	{"E1", "Mot de passe forcé", "Connexions anonymes en rafale."},
 	{"E2", "Cartographie active", "Traces et découvertes en masse."},
 	{"F1", "Observateur douteux", "Réceptions que nul autre ne confirme."},
-	{"F2", "Annonce falsifiée", "Signature invalide, émise telle quelle."},
+	{"F2", "Annonce falsifiée", "Vraie clé, faux nom ou position, répété."},
 }
 
 var ruleTitle = func() map[string]string {
@@ -177,11 +179,11 @@ func (e *Engine) Evaluate(ctx context.Context) {
 		e.nodeRules, e.advertRules, e.loginBursts, e.mapping, e.observerEcho,
 	} {
 		a, err := rule(ctx, now)
+		// A rule file can fail halfway: keep what it found.
+		raised = append(raised, a...)
 		if err != nil {
 			errs = append(errs, err.Error())
-			continue
 		}
-		raised = append(raised, a...)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

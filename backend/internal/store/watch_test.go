@@ -87,8 +87,25 @@ func TestWatchQueries(t *testing.T) {
 	if err != nil || len(echo) != 2 {
 		t.Errorf("echo %+v %v", echo, err)
 	}
+	// The replayed advert's receptions, first copy included; no other packet's.
+	ph := "4444444444444444"
+	if err := pg.WriteObservations(ctx, []ObservationRow{
+		rec(o1, ph, meshcore.PayloadAdvert, []byte{0xA1}, nil, a, now.Add(-30*time.Hour)),
+		rec(o2, ph, meshcore.PayloadAdvert, []byte{0xA1, 0xB2}, nil, a, now.Add(-time.Hour)),
+		rec(o2, "5555555555555555", meshcore.PayloadAdvert, []byte{0xA1}, nil, a, now.Add(-time.Hour)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.WriteAdverts(ctx, []ingest.AdvertEvent{{At: now.Add(-time.Hour), Key: o1, Timestamp: ts,
+		SignatureOK: true, Older: true, Replay: true, PacketHash: ph}}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := pg.WatchReheardAdverts(ctx, now.Add(-24*time.Hour))
+	if err != nil || len(again) != 2 || again[0].Observer != o1 || !again[0].Flood || again[0].HashSize != 1 || len(again[1].Path) != 2 {
+		t.Errorf("reheard adverts %+v %v", again, err)
+	}
 	adv, err := pg.WatchAdverts(ctx, now.Add(-24*time.Hour))
-	if err != nil || len(adv) != 4 || !adv[2].Replay || adv[3].SignatureOK || adv[1].Replay {
+	if err != nil || len(adv) != 5 || !adv[2].Replay || adv[4].SignatureOK || adv[1].Replay {
 		t.Errorf("adverts %+v %v", adv, err)
 	}
 }

@@ -292,3 +292,46 @@ LIMIT 50000`, since)
 	}
 	return out, rows.Err()
 }
+
+// AdvertCopy is one reception of an advert that was heard again later.
+type AdvertCopy struct {
+	PacketHash string
+	Origin     string
+	Observer   string
+	At         time.Time
+	Flood      bool
+	HashSize   int
+	Path       []byte
+}
+
+// WatchReheardAdverts returns every reception of the adverts flagged as
+// replays since `since`, by packet, oldest first. It reads a day further
+// back, where the first copies are (ingest remembers adverts for a day).
+func (p *Postgres) WatchReheardAdverts(ctx context.Context, since time.Time) ([]AdvertCopy, error) {
+	rows, err := p.pool.Query(ctx, `
+SELECT packet_hash, origin_key, observer_key, time, route_type IN (0, 1), hash_size, path
+FROM observations
+WHERE time >= $1::timestamptz - INTERVAL '24 hours' AND payload_type = 4 AND packet_hash IN (
+  SELECT packet_hash FROM adverts
+  WHERE time >= $1 AND replay AND signature_ok AND packet_hash IS NOT NULL)
+ORDER BY packet_hash, time
+LIMIT 50000`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AdvertCopy
+	for rows.Next() {
+		var (
+			c               AdvertCopy
+			ph, origin, obs []byte
+			size            int16
+		)
+		if err := rows.Scan(&ph, &origin, &obs, &c.At, &c.Flood, &size, &c.Path); err != nil {
+			return nil, err
+		}
+		c.PacketHash, c.Origin, c.Observer, c.HashSize = hexUpper(ph), hexUpper(origin), hexUpper(obs), int(size)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
