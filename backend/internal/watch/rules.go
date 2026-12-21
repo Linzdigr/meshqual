@@ -507,30 +507,9 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 		}
 	}
 
-	// C3: many new nodes in one cell (~25 km) within an hour.
-	cells := map[[2]int][]store.NodeRow{}
-	for _, n := range nodes {
-		if now.Sub(n.FirstSeen) <= time.Hour && n.Latitude != nil && n.Longitude != nil {
-			c := [2]int{int(math.Floor(*n.Latitude / 0.25)), int(math.Floor(*n.Longitude / 0.25))}
-			cells[c] = append(cells[c], n)
-		}
-	}
-	for c, ns := range cells {
-		if len(ns) < influxMin {
-			continue
-		}
-		var z zone
-		var refs []NodeRef
-		for _, n := range ns {
-			z.add(n.Latitude, n.Longitude)
-			refs = append(refs, NodeRef{Key: n.Key, Name: n.Name, Role: "nouveau"})
-		}
-		out = append(out, Alert{
-			ID: fmt.Sprintf("C3:%d,%d", c[0], c[1]), Rule: "C3", Severity: 2, Zone: z.box(), Nodes: firstRefs(refs, 20),
-			Summary: fmt.Sprintf("%d nouveaux nœuds en 1 h", len(ns)),
-			Facts:   []Fact{{"Nouveaux (1 h)", fmt.Sprint(len(ns))}},
-		})
-	}
+	// C3: many new nodes at once.
+	influx, influxErr := e.influx(ctx, now, nodes)
+	out = append(out, influx...)
 
 	// D2: active repeaters in one zone, both on one-byte path hashes, answering
 	// to the same byte
@@ -627,6 +606,9 @@ func (e *Engine) nodeRules(ctx context.Context, now time.Time) ([]Alert, error) 
 				},
 			})
 		}
+	}
+	if influxErr != nil {
+		return out, fmt.Errorf("C3: %w", influxErr)
 	}
 	return out, nil
 }

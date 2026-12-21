@@ -31,6 +31,8 @@ type Source interface {
 	WatchObserverEcho(ctx context.Context, since time.Time) ([]store.ObserverEcho, error)
 	WatchAdverts(ctx context.Context, since time.Time) ([]store.AdvertRow, error)
 	WatchReheardAdverts(ctx context.Context, since time.Time) ([]store.AdvertCopy, error)
+	WatchFloods(ctx context.Context, since, until time.Time, types []int16) ([]store.FloodCopy, error)
+	WatchFloodRates(ctx context.Context, since, until time.Time, slot time.Duration) ([]store.FloodRate, error)
 	LoadNodes(ctx context.Context) ([]store.NodeRow, error)
 }
 
@@ -93,9 +95,11 @@ var Rules = []Rule{
 	{"B3", "Rafale vers une cible", "Messages en masse vers un même destinataire."},
 	{"B4", "Sauts excessifs", "Floods de 30 sauts ou plus."},
 	{"B5", "Brouillage possible", "Observateurs actifs, radios sourdes."},
+	{"B6", "Chemin forgé", "Faux relais en tête de chemin, en série."},
+	{"B7", "Saturation", "Un trafic ≥ 3× son pic habituel, tout le réseau."},
 	{"C1", "Nom usurpé", "Même nom, clés différentes."},
 	{"C2", "Clé clonée", "Même clé, position en va-et-vient."},
-	{"C3", "Afflux de nœuds", "Nouveaux nœuds en nombre, même zone."},
+	{"C3", "Afflux de nœuds", "Nouveaux nœuds en nombre, même zone ou même entrée."},
 	{"D1", "Hash squatté", "Nouveau nœud au préfixe d'un répéteur établi."},
 	{"D2", "Collision de hash", "Relais voisins en hash 1 octet, même octet."},
 	{"D4", "Redémarrages répétés", "Horloge remise à zéro à répétition."},
@@ -120,6 +124,7 @@ type Engine struct {
 	presence *ingest.Presence
 	log      *slog.Logger
 	now      func() time.Time
+	base     baseline // Evaluate only
 
 	mu        sync.RWMutex
 	alerts    map[string]*Alert
@@ -175,7 +180,7 @@ func (e *Engine) Evaluate(ctx context.Context) {
 	var errs []string
 	for _, rule := range []func(context.Context, time.Time) ([]Alert, error){
 		e.replays, e.floods, e.advertStorms, e.targetBursts, e.longFloods, e.jamming,
-		e.nodeRules, e.advertRules, e.loginBursts, e.mapping, e.observerEcho,
+		e.flooding, e.nodeRules, e.advertRules, e.loginBursts, e.mapping, e.observerEcho,
 	} {
 		a, err := rule(ctx, now)
 		// A rule file can fail halfway: keep what it found.

@@ -295,9 +295,11 @@ tracker). An alert is an anomaly, not proof: a broken node trips most rules.
 | B3 Rafale vers une cible | 40+ requests or private messages to one destination in 10 min |
 | B4 Sauts excessifs | floods heard after 30+ hops |
 | B5 Brouillage possible | 2+ observers within 30 km, alive (a live status in the last 5 min), whose radio reception counter (`stats.packets_received`) has not moved for 15 min where it usually climbs 20+/h |
+| B6 Chemin forgé | 8+ packets of one kind in 30 min, a quarter of that kind or more, whose first hops cannot be true: a relay met twice, a hop over 250 km, or a relay that is a reliable observer and never reported the packet. The clues must name 4+ unrelated relays (one misplaced node is not a forgery). 2-byte hashes and up |
+| B7 Saturation | one kind of traffic (payload type, channel) at 3× its usual peak over the whole network, 40+ packets in 10 min. The usual peak is the 95th percentile of the 10-min counts, from 26 h to 2 h ago; needs 6 h of history |
 | C1 Nom usurpé | a new signed key taking the exact name of an established node of the same kind within 30 km, both on the air together: the original heard 1 h+ after the newcomer appeared, both within 24 h (a replacement is not flagged; firmware default names ignored) |
 | C2 Clé clonée | one key's advertised position flipping back and forth, A → B → A, each jump 20+ km at 250+ km/h (one alert, a reticle on each place; a single jump is an owner moving the node or a GPS glitch) |
-| C3 Afflux de nœuds | 10+ new nodes within ~25 km in an hour |
+| C3 Afflux de nœuds | 10+ new nodes within ~25 km in an hour, or 20+ anywhere that came in through one relay (nodes brought by an observer that just joined do not count) |
 | D1 Hash squatté | a new signed key on an established repeater's path hash of 2+ bytes, within 30 km, both on the air together as for C1 (1-byte hashes collide routinely: ignored) |
 | D2 Collision de hash | active relays within 15 km, both known on 1-byte path hashes, on the same byte (not an attack: hops through them cannot be told apart) |
 | D4 Redémarrages répétés | a node's clock set back by over an hour, 3+ times in a day |
@@ -305,6 +307,10 @@ tracker). An alert is an anomaly, not proof: a broken node trips most rules.
 | E2 Cartographie active | 40+ traces or discovery requests from one entry point in 10 min |
 | F1 Observateur douteux | an observer with a busy neighbour within 25 km, whose floods of 3+ hops others confirm under 5 % |
 | F2 Annonce falsifiée | a known node's key with a bad signature, claiming a name or a position (1+ km) that node never signed, the same claim sent twice. Bit errors never say the same thing twice |
+
+B6, B7 and the network-wide C3 are placed on the relay nearest to the sender:
+of those at least half the packets went through, the one met earliest, forged
+hops left out. A sender whose made-up hops never change may be placed on one of them.
 
 Every alert fits in 60 km; one that would not is dropped. Below zoom 7 an
 alert is a screen-size reticle. A newcomer counts only once it has sent a

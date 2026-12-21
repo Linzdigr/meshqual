@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ type fake struct {
 	adverts []store.AdvertRow
 	reheard []store.AdvertCopy
 	nodes   []store.NodeRow
+	floods  []store.FloodCopy
+	usual   []store.FloodRate
 }
 
 func (f *fake) WatchLateCopies(context.Context, time.Time, time.Time, time.Duration) ([]store.LateCopy, error) {
@@ -52,6 +55,19 @@ func (f *fake) WatchAdverts(context.Context, time.Time) ([]store.AdvertRow, erro
 }
 func (f *fake) WatchReheardAdverts(context.Context, time.Time) ([]store.AdvertCopy, error) {
 	return f.reheard, nil
+}
+func (f *fake) WatchFloods(_ context.Context, since, until time.Time, types []int16) ([]store.FloodCopy, error) {
+	var out []store.FloodCopy
+	for _, c := range f.floods {
+		if !c.At.Before(since) && c.At.Before(until) && (len(types) == 0 || types[0] == int16(c.PayloadType)) {
+			out = append(out, c)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].PacketHash < out[j].PacketHash })
+	return out, nil
+}
+func (f *fake) WatchFloodRates(context.Context, time.Time, time.Time, time.Duration) ([]store.FloodRate, error) {
+	return f.usual, nil
 }
 func (f *fake) LoadNodes(context.Context) ([]store.NodeRow, error) { return f.nodes, nil }
 

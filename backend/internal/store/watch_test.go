@@ -87,6 +87,24 @@ func TestWatchQueries(t *testing.T) {
 	if err != nil || len(echo) != 2 {
 		t.Errorf("echo %+v %v", echo, err)
 	}
+	floods, err := pg.WatchFloods(ctx, now.Add(-10*time.Minute), now, nil)
+	if err != nil || len(floods) != 14 || floods[0].Channel != -1 || floods[0].Origin != a || floods[13].Channel != 7 ||
+		len(floods[13].Path) != 3 || floods[13].PayloadType != meshcore.PayloadGrpTxt {
+		t.Errorf("floods %+v %v", floods, err)
+	}
+	if fl, err := pg.WatchFloods(ctx, now.Add(-10*time.Minute), now, []int16{int16(meshcore.PayloadGrpTxt)}); err != nil || len(fl) != 2 {
+		t.Errorf("typed floods %+v %v", fl, err)
+	}
+	// The request twice (40 and 30 min ago), the logins and the channel message.
+	slots, err := pg.WatchFloodRates(ctx, now.Add(-time.Hour), now, 10*time.Minute)
+	byType := map[uint8]FloodRate{}
+	for _, s := range slots {
+		byType[s.PayloadType] = s
+	}
+	if err != nil || len(slots) != 4 || byType[meshcore.PayloadAnonReq] != (FloodRate{5, meshcore.PayloadAnonReq, -1, 12}) ||
+		byType[meshcore.PayloadGrpTxt] != (FloodRate{5, meshcore.PayloadGrpTxt, 7, 1}) {
+		t.Errorf("flood rates %+v %v", slots, err)
+	}
 	// The replayed advert's receptions, first copy included; no other packet's.
 	ph := "4444444444444444"
 	if err := pg.WriteObservations(ctx, []ObservationRow{

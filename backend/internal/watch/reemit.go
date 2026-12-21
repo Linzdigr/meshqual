@@ -1,7 +1,6 @@
 package watch
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -98,7 +97,7 @@ func (e *Engine) sightings(copies []store.AdvertCopy) []sighting {
 	early := map[string]bool{}
 	note := func(w []store.AdvertCopy) {
 		for _, c := range w {
-			for _, h := range hops(c) {
+			for _, h := range hops(c.HashSize, c.Path) {
 				early[string(h)] = true
 			}
 		}
@@ -131,13 +130,9 @@ func (e *Engine) sighting(wave []store.AdvertCopy, early map[string]bool) (sight
 	if len(floods) == 0 {
 		return s, false
 	}
-	shared := hops(floods[0])
+	shared := hops(floods[0].HashSize, floods[0].Path)
 	for _, c := range floods[1:] {
-		h, n := hops(c), 0
-		for n < len(shared) && n < len(h) && bytes.Equal(shared[n], h[n]) {
-			n++
-		}
-		shared = shared[:n]
+		shared = shared[:commonHops(shared, hops(c.HashSize, c.Path))]
 	}
 	var hashes []meshcore.Hash
 	for _, h := range shared {
@@ -154,10 +149,11 @@ func (e *Engine) sighting(wave []store.AdvertCopy, early map[string]bool) (sight
 	return s, true
 }
 
-func hops(c store.AdvertCopy) [][]byte {
+// hops splits a path into its relays' hashes.
+func hops(size int, path []byte) [][]byte {
 	var out [][]byte
-	for i := 0; c.HashSize > 0 && i+c.HashSize <= len(c.Path); i += c.HashSize {
-		out = append(out, c.Path[i:i+c.HashSize])
+	for i := 0; size > 0 && i+size <= len(path); i += size {
+		out = append(out, path[i:i+size])
 	}
 	return out
 }

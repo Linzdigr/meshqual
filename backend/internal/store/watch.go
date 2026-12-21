@@ -335,3 +335,89 @@ LIMIT 50000`, since)
 	}
 	return out, rows.Err()
 }
+
+// FloodCopy is one reception of a flooded packet.
+type FloodCopy struct {
+	PacketHash  string
+	PayloadType uint8
+	// Channel is the channel hash of a group packet, -1 for the others.
+	Channel  int
+	Origin   string
+	Observer string
+	At       time.Time
+	HashSize int
+	Path     []byte
+}
+
+// channelSQL is the channel hash of a group text or data packet, else -1.
+const channelSQL = `CASE WHEN payload_type IN (5, 6) AND length(payload_head) >= 1 THEN get_byte(payload_head, 0) ELSE -1 END`
+
+// WatchFloods returns every reception of flooded packets in [since, until), by
+// packet, oldest first, for the payload types given (all when empty).
+func (p *Postgres) WatchFloods(ctx context.Context, since, until time.Time, types []int16) ([]FloodCopy, error) {
+	rows, err := p.pool.Query(ctx, `
+SELECT packet_hash, payload_type, `+channelSQL+`, origin_key, observer_key, time, hash_size, path
+FROM observations
+WHERE time >= $1 AND time < $2 AND route_type IN (0, 1)
+  AND packet_hash IS NOT NULL AND observer_key IS NOT NULL
+  AND (COALESCE(cardinality($3::smallint[]), 0) = 0 OR payload_type = ANY($3))
+ORDER BY packet_hash, time
+LIMIT 200000`, since, until, types)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FloodCopy
+	for rows.Next() {
+		var (
+			c               FloodCopy
+			ph, origin, obs []byte
+			pt, size        int16
+			channel         int32
+		)
+		if err := rows.Scan(&ph, &pt, &channel, &origin, &obs, &c.At, &size, &c.Path); err != nil {
+			return nil, err
+		}
+		c.PacketHash, c.Origin, c.Observer = hexUpper(ph), hexUpper(origin), hexUpper(obs)
+		c.PayloadType, c.Channel, c.HashSize = uint8(pt), int(channel), int(size)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// FloodRate is how many distinct packets of one type and channel (-1 outside
+// group packets) were flooded in one time slot, counted from `since`.
+type FloodRate struct {
+	Slot        int
+	PayloadType uint8
+	Channel     int
+	Packets     int
+}
+
+// WatchFloodRates counts flooded packets per slot in [since, until).
+func (p *Postgres) WatchFloodRates(ctx context.Context, since, until time.Time, slot time.Duration) ([]FloodRate, error) {
+	rows, err := p.pool.Query(ctx, `
+SELECT floor(extract(epoch FROM time - $1::timestamptz) / $3::float8)::int, payload_type, `+channelSQL+`,
+       count(DISTINCT packet_hash)
+FROM observations
+WHERE time >= $1 AND time < $2 AND route_type IN (0, 1) AND packet_hash IS NOT NULL
+GROUP BY 1, 2, 3`, since, until, slot.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FloodRate
+	for rows.Next() {
+		var (
+			r             FloodRate
+			slot, channel int32
+			pt            int16
+		)
+		if err := rows.Scan(&slot, &pt, &channel, &r.Packets); err != nil {
+			return nil, err
+		}
+		r.Slot, r.PayloadType, r.Channel = int(slot), uint8(pt), int(channel)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
